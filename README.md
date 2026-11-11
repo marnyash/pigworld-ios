@@ -89,6 +89,18 @@ flutter test
 
 Both commands pass for the current Phase 2 foundation.
 
+## Push notifications
+
+Android uses the Firebase app configuration in
+`android/app/google-services.json`. After signing in, the app requests system
+notification permission and registers its Firebase Messaging token with the
+Laravel API. CRM replies and farm announcements are then sent through FCM.
+
+For iOS, add the Firebase-generated `GoogleService-Info.plist` for this app's
+bundle ID to `ios/Runner` in Xcode, enable Push Notifications and Background
+Modes/Remote notifications for the iOS target, and upload an APNs authentication
+key to Firebase. The plist and APNs key are not included in this workspace.
+
 ## Phase 3 Authentication Foundation
 
 Phase 3 adds authentication and session-management boundaries without

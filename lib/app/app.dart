@@ -1,6 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/services/push_notification_service.dart';
+import '../features/auth/presentation/providers/auth_provider.dart';
+import '../features/auth/presentation/providers/auth_providers.dart';
 import 'routes/app_router.dart';
 import '../shared/providers/theme_provider.dart';
 import '../shared/providers/connectivity_provider.dart';
@@ -21,6 +26,23 @@ class _AppRoot extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.listen(authProvider, (previous, next) {
+      unawaited(
+        PushNotificationService.instance.setAuthenticated(
+          ref.read(dioProvider),
+          next.valueOrNull != null,
+        ),
+      );
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      PushNotificationService.instance.markAppReady();
+      unawaited(
+        PushNotificationService.instance.setAuthenticated(
+          ref.read(dioProvider),
+          ref.read(authProvider).valueOrNull != null,
+        ),
+      );
+    });
     return MaterialApp.router(
       title: 'Pig World Smart App',
       theme: AppTheme.light,
@@ -47,6 +69,7 @@ class _AppRoot extends ConsumerWidget {
       ],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       routerConfig: AppRouter.router,
+      scaffoldMessengerKey: PushNotificationService.scaffoldMessengerKey,
       builder: (context, child) => _OfflineBannerOverlay(child: child),
     );
   }

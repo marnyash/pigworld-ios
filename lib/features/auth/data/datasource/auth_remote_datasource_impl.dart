@@ -1,4 +1,7 @@
 import 'package:dio/dio.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../../../core/errors/error_handler.dart';
 import '../models/login_challenge_response.dart';
@@ -47,9 +50,25 @@ class AuthRemoteDataSourceImpl implements AuthRemoteDataSource {
   @override
   Future<void> logout(String accessToken) async {
     try {
-      await _dio.post<void>('/auth/logout');
-    } on DioException {
-      // Best-effort: the local session is cleared by the caller regardless of server-side revocation.
+      String? deviceToken;
+      if (Firebase.apps.isNotEmpty) {
+        try {
+          deviceToken = await FirebaseMessaging.instance.getToken();
+        } on FirebaseException catch (error) {
+          debugPrint(
+            'Could not retrieve this device token during logout: $error',
+          );
+        }
+      }
+      await _dio.post<void>(
+        '/auth/logout',
+        data: deviceToken == null ? null : {'device_token': deviceToken},
+      );
+    } on DioException catch (error) {
+      debugPrint(
+        'Server-side logout failed; clearing the local session: '
+        '${error.message}',
+      );
     }
   }
 
