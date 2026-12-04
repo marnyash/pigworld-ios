@@ -1,14 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/theme/app_colors.dart';
 import '../../../notifications/presentation/providers/notifications_provider.dart';
-import '../../data/support_api.dart';
 
 class SupportChatPage extends ConsumerStatefulWidget {
-  const SupportChatPage({required this.farmId, super.key});
+  const SupportChatPage({
+    required this.farmId,
+    this.showAppBar = true,
+    super.key,
+  });
 
   final String farmId;
+  final bool showAppBar;
 
   @override
   ConsumerState<SupportChatPage> createState() => _SupportChatPageState();
@@ -19,40 +25,58 @@ class _SupportChatPageState extends ConsumerState<SupportChatPage> {
   Map<String, dynamic>? _conversation;
   bool _loading = true;
   bool _sending = false;
+  bool? _supportOnline;
   String? _error;
+  Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
     _loadConversation();
+    _loadPresence();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _loadConversation(silent: true);
+      _loadPresence();
+    });
   }
 
   @override
   void dispose() {
+    _refreshTimer?.cancel();
     _messageController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadConversation() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _loadConversation({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
-      final conversation = await ref
-          .read(notificationsApiProvider)
-          .fetchSupportConversation(widget.farmId);
+      final api = ref.read(notificationsApiProvider);
+      final conversation = await api.fetchSupportConversation(widget.farmId);
       if (!mounted) return;
       _conversation = conversation;
-      if (conversation != null) {
-        await ref
-            .read(notificationsApiProvider)
-            .markSupportConversationRead(widget.farmId);
-      }
+      if (conversation != null)
+        await api.markSupportConversationRead(widget.farmId);
     } catch (error) {
-      if (mounted) _error = error.toString();
+      if (mounted && !silent) _error = error.toString();
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && !silent) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadPresence() async {
+    try {
+      final online = await ref
+          .read(notificationsApiProvider)
+          .fetchSupportPresence(widget.farmId);
+      if (mounted) setState(() => _supportOnline = online);
+    } catch (error) {
+      if (mounted)
+        setState(() => _error = 'Could not check agent availability: $error');
     }
   }
 
@@ -61,19 +85,15 @@ class _SupportChatPageState extends ConsumerState<SupportChatPage> {
     if (message.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
-      await ref.read(supportApiProvider).sendMessage(
-        farmId: widget.farmId,
-        message: message,
-      );
+      await ref.read(notificationsProvider.notifier).sendMessage(message);
       if (!mounted) return;
       _messageController.clear();
       await _loadConversation();
     } catch (error) {
-      if (mounted) {
+      if (mounted)
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not send message: $error')),
         );
-      }
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -87,40 +107,56 @@ class _SupportChatPageState extends ConsumerState<SupportChatPage> {
     final agent = _conversation?['assigned_agent'] as Map<String, dynamic>?;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Row(
-          children: [
-            CircleAvatar(
-              radius: 16,
-              backgroundColor: AppColors.primaryGreen,
-              child: Icon(Icons.support_agent, color: Colors.white, size: 19),
-            ),
-            SizedBox(width: 10),
-            Text('Customer Care'),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh conversation',
-            onPressed: _loading ? null : _loadConversation,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
+      appBar: widget.showAppBar
+          ? AppBar(
+              title: const Row(
+                children: [
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: AppColors.primaryGreen,
+                    child: Icon(
+                      Icons.support_agent,
+                      color: Colors.white,
+                      size: 19,
+                    ),
+                  ),
+                  SizedBox(width: 10),
+                  Text('Customer Care'),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Refresh conversation',
+                  onPressed: _loading ? null : _loadConversation,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            )
+          : null,
       body: SafeArea(
+        top: widget.showAppBar,
         child: Column(
           children: [
             if (agent != null)
               ListTile(
                 leading: const Icon(Icons.verified_user_outlined),
-                title: Text('Speaking with ${agent['name'] ?? 'Customer Support'}'),
+                title: Text(
+                  'Speaking with ${agent['name'] ?? 'Customer Support'}',
+                ),
                 subtitle: Text('${agent['role'] ?? 'Customer support'}'),
               )
             else
-              const ListTile(
-                leading: Icon(Icons.support_agent),
-                title: Text('Pig World Customer Support'),
-                subtitle: Text('A support agent will be assigned to your conversation.'),
+              ListTile(
+                leading: Icon(
+                  _supportOnline == true ? Icons.circle : Icons.circle_outlined,
+                  color: _supportOnline == true ? Colors.green : null,
+                ),
+                title: const Text('Pig World Customer Support'),
+                subtitle: Text(
+                  _supportOnline == true
+                      ? 'An agent is online. Your message will be routed to an available person.'
+                      : 'No agents are online right now. Your message will be queued for the next available agent.',
+                ),
               ),
             const Divider(height: 1),
             Expanded(
@@ -142,10 +178,14 @@ class _SupportChatPageState extends ConsumerState<SupportChatPage> {
                       ),
                     )
                   : messages.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Padding(
-                        padding: EdgeInsets.all(28),
-                        child: Text('Send a message to start a conversation with customer support.'),
+                        padding: const EdgeInsets.all(28),
+                        child: Text(
+                          _supportOnline == true
+                              ? 'Send a message to start a conversation with customer support.'
+                              : 'Send a message and customer support will reply when an agent is available.',
+                        ),
                       ),
                     )
                   : ListView.builder(
@@ -164,7 +204,9 @@ class _SupportChatPageState extends ConsumerState<SupportChatPage> {
                             padding: const EdgeInsets.all(13),
                             decoration: BoxDecoration(
                               color: fromSupport
-                                  ? Theme.of(context).colorScheme.surfaceContainerHighest
+                                  ? Theme.of(
+                                      context,
+                                    ).colorScheme.surfaceContainerHighest
                                   : AppColors.deepGreen,
                               borderRadius: BorderRadius.circular(16),
                             ),
@@ -181,7 +223,9 @@ class _SupportChatPageState extends ConsumerState<SupportChatPage> {
                                 const SizedBox(height: 5),
                                 Text(
                                   '${message['body'] ?? ''}',
-                                  style: TextStyle(color: fromSupport ? null : Colors.white),
+                                  style: TextStyle(
+                                    color: fromSupport ? null : Colors.white,
+                                  ),
                                 ),
                               ],
                             ),

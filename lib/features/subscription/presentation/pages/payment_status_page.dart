@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../app/theme/app_colors.dart';
+import '../../../../core/errors/error_handler.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../auth/presentation/providers/auth_providers.dart';
 
-class PaymentStatusPage extends StatelessWidget {
+class PaymentStatusPage extends ConsumerWidget {
   const PaymentStatusPage({
     super.key,
     required this.amount,
@@ -11,6 +15,7 @@ class PaymentStatusPage extends StatelessWidget {
     required this.merchantRequestId,
     required this.checkoutRequestId,
     this.resultDescription,
+    this.paymentMethod = 'M-Pesa',
   });
 
   final num amount;
@@ -18,6 +23,7 @@ class PaymentStatusPage extends StatelessWidget {
   final String merchantRequestId;
   final String checkoutRequestId;
   final String? resultDescription;
+  final String paymentMethod;
 
   factory PaymentStatusPage.fromExtra(Object? extra) {
     final payload = extra is Map
@@ -35,14 +41,21 @@ class PaymentStatusPage extends StatelessWidget {
           (payload['checkout_request_id'] ?? payload['checkoutRequestId'] ?? '')
               .toString(),
       resultDescription: payload['result_description']?.toString(),
+      paymentMethod: (payload['payment_method'] ?? 'M-Pesa').toString(),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final normalizedMethod = paymentMethod.isEmpty ? 'M-Pesa' : paymentMethod;
     final message =
         resultDescription ??
         'Check your phone and enter your PIN to confirm the payment.';
+    final heading = switch (normalizedMethod) {
+      'Airtel Money' => 'Airtel Money payment requested',
+      'Bank transfer' => 'Bank transfer requested',
+      _ => 'M-Pesa payment requested',
+    };
 
     return Scaffold(
       appBar: AppBar(title: const Text('Payment status')),
@@ -60,13 +73,18 @@ class PaymentStatusPage extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        children: const [
-                          Icon(Icons.phone_android_outlined, size: 32),
-                          SizedBox(width: 12),
+                        children: [
+                          Icon(
+                            normalizedMethod == 'Bank transfer'
+                                ? Icons.account_balance_outlined
+                                : Icons.phone_android_outlined,
+                            size: 32,
+                          ),
+                          const SizedBox(width: 12),
                           Expanded(
                             child: Text(
-                              'M-Pesa payment requested',
-                              style: TextStyle(
+                              heading,
+                              style: const TextStyle(
                                 fontSize: 22,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -100,10 +118,14 @@ class PaymentStatusPage extends StatelessWidget {
                       const SizedBox(height: 8),
                       Text(message),
                       const SizedBox(height: 16),
-                      Text(
-                        'Check your phone for the M-Pesa prompt and enter your PIN to complete the transaction.',
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
+                      Text(switch (normalizedMethod) {
+                        'Airtel Money' =>
+                          'Open your Airtel Money wallet and approve the payment request to complete the transaction.',
+                        'Bank transfer' =>
+                          'Use your banking app or branch transfer to complete the payment for this subscription.',
+                        _ =>
+                          'Check your phone for the M-Pesa prompt and enter your PIN to complete the transaction.',
+                      }, style: Theme.of(context).textTheme.bodyMedium),
                       if (merchantRequestId.isNotEmpty ||
                           checkoutRequestId.isNotEmpty) ...[
                         const SizedBox(height: 20),
@@ -116,7 +138,37 @@ class PaymentStatusPage extends StatelessWidget {
                       ],
                       const SizedBox(height: 24),
                       FilledButton.icon(
-                        onPressed: () => context.go('/'),
+                        onPressed: () async {
+                          try {
+                            final session = await ref.read(
+                              refreshSessionUseCaseProvider,
+                            )();
+                            if (!context.mounted) return;
+                            if (session == null ||
+                                session.selectedFarm?.subscriptionPlan ==
+                                    null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Payment is not confirmed yet. Check again in a moment.',
+                                  ),
+                                ),
+                              );
+                              return;
+                            }
+                            ref.read(authProvider.notifier).setSession(session);
+                            context.go('/');
+                          } on ApiException catch (error) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Could not refresh subscription status: ${error.message}',
+                                ),
+                              ),
+                            );
+                          }
+                        },
                         icon: const Icon(Icons.home_outlined),
                         label: const Text('Back to home'),
                       ),

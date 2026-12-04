@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../../../app/routes/app_routes.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../shared/components/bottom_navigation.dart';
 import '../../data/feed_api.dart';
+import '../../data/feed_schedule_local_data_source.dart';
+import '../../data/feed_reminder_service.dart';
 import '../providers/feed_provider.dart';
+import '../../../settings/presentation/providers/settings_providers.dart';
 
 class FeedPage extends ConsumerStatefulWidget {
   const FeedPage({super.key});
@@ -14,18 +19,22 @@ class FeedPage extends ConsumerStatefulWidget {
 }
 
 class _FeedPageState extends ConsumerState<FeedPage> {
-  final Map<String, bool> _schedule = {
-    'Morning': true,
-    'Afternoon': false,
-    'Evening': false,
-  };
-
   @override
   Widget build(BuildContext context) {
     final feed = ref.watch(feedProvider);
+    final schedule = ref.watch(feedScheduleProvider);
+    final currency =
+        ref.watch(userPreferencesProvider).valueOrNull?.currency ?? 'KES';
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Feed Management'),
+        title: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.restaurant_menu_rounded),
+            SizedBox(width: 8),
+            Text('Feed Management'),
+          ],
+        ),
         leading: IconButton(
           tooltip: 'Open menu',
           icon: const Icon(Icons.menu_rounded),
@@ -47,10 +56,26 @@ class _FeedPageState extends ConsumerState<FeedPage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showAddStockDialog,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('Add Feed'),
+      floatingActionButton: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          FloatingActionButton.extended(
+            heroTag: 'feed-stock',
+            onPressed: () => context.go(AppRoutes.inventory),
+            icon: const Icon(Icons.inventory_2_outlined),
+            label: const Text('Feed stock'),
+          ),
+          const SizedBox(height: 12),
+          FloatingActionButton.extended(
+            heroTag: 'record-feeding',
+            onPressed: feed.valueOrNull == null
+                ? null
+                : () => _showUsageDialog(feed.valueOrNull!),
+            icon: const Icon(Icons.edit_note_rounded),
+            label: const Text('Record feeding'),
+          ),
+        ],
       ),
       body: feed.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -60,100 +85,154 @@ class _FeedPageState extends ConsumerState<FeedPage> {
         ),
         data: (snapshot) => _Dashboard(
           snapshot: snapshot,
-          schedule: _schedule,
-          onScheduleChanged: (name, value) {
-            setState(() => _schedule[name] = value);
-            if (value) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('$name feeding marked complete')),
-              );
+          schedule:
+              schedule.valueOrNull ?? FeedScheduleLocalDataSource.defaults,
+          currency: currency,
+          onScheduleChanged: (entry, value) async {
+            try {
+              await ref
+                  .read(feedScheduleProvider.notifier)
+                  .setCompleted(entry.id, value);
+              if (value && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('${entry.name} marked complete')),
+                );
+              }
+            } catch (error) {
+              _showScheduleError(error);
             }
           },
-          onAddFeed: _showAddStockDialog,
-          onRecord: () => _showUsageDialog(snapshot),
-          onOrder: () => ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Supplier ordering will be available once suppliers are connected.',
-              ),
-            ),
-          ),
+          onReminderChanged: (entry, value) async {
+            try {
+              await ref
+                  .read(feedScheduleProvider.notifier)
+                  .setReminder(entry.id, value);
+            } catch (error) {
+              _showScheduleError(error);
+            }
+          },
+          onEditSchedule: _editSchedule,
+          onDeleteSchedule: (entry) async {
+            final entries = ref.read(feedScheduleProvider).valueOrNull;
+            if (entries == null) return;
+            try {
+              await ref
+                  .read(feedScheduleProvider.notifier)
+                  .saveEntries(
+                    entries.where((item) => item.id != entry.id).toList(),
+                  );
+            } catch (error) {
+              _showScheduleError(error);
+            }
+          },
         ),
       ),
     );
   }
 
-  Future<void> _showAddStockDialog() async {
-    final name = TextEditingController();
-    final quantity = TextEditingController();
-    String unit = 'kg';
+  void _showScheduleError(Object error) {
+    if (!mounted) return;
+    final message = switch (error) {
+      FeedReminderPermissionDenied() =>
+        'Allow notifications in system settings to enable feeding reminders.',
+      FeedReminderPlatformException(:final code, :final scheduleSaved) =>
+        scheduleSaved
+            ? 'Schedule saved, but device reminders could not be updated ($code).'
+            : 'Device reminders are unavailable ($code). Check notification permissions and try again.',
+      _ => 'Could not update feeding schedule: $error',
+    };
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _editSchedule(FeedScheduleEntry? entry) async {
+    final nameController = TextEditingController(text: entry?.name ?? '');
+    var time = entry == null
+        ? const TimeOfDay(hour: 8, minute: 0)
+        : TimeOfDay(hour: entry.hour, minute: entry.minute);
     try {
-      await showDialog<void>(
+      final result = await showDialog<({String name, TimeOfDay time})>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Add feed stock'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: name,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Feed name'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: quantity,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text(
+              entry == null ? 'Add feeding time' : 'Edit feeding time',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameController,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Feeding name',
+                    prefixIcon: Icon(Icons.restaurant_rounded),
+                  ),
+                  maxLength: 40,
                 ),
-                decoration: const InputDecoration(labelText: 'Quantity'),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Time'),
+                  trailing: TextButton.icon(
+                    onPressed: () async {
+                      final selected = await showTimePicker(
+                        context: dialogContext,
+                        initialTime: time,
+                      );
+                      if (selected != null) {
+                        setDialogState(() => time = selected);
+                      }
+                    },
+                    icon: const Icon(Icons.schedule_rounded),
+                    label: Text(time.format(context)),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
               ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: unit,
-                decoration: const InputDecoration(labelText: 'Unit'),
-                items: const [
-                  DropdownMenuItem(value: 'kg', child: Text('Kilograms (kg)')),
-                  DropdownMenuItem(value: 'bags', child: Text('Bags')),
-                ],
-                onChanged: (value) => unit = value ?? unit,
+              FilledButton(
+                onPressed: () {
+                  final name = nameController.text.trim();
+                  if (name.isEmpty) return;
+                  Navigator.pop(dialogContext, (name: name, time: time));
+                },
+                child: const Text('Save'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final amount = double.tryParse(quantity.text) ?? 0;
-                if (name.text.trim().isEmpty || amount <= 0) return;
-                try {
-                  await ref
-                      .read(feedProvider.notifier)
-                      .addStock(
-                        name: name.text.trim(),
-                        quantity: amount,
-                        unit: unit,
-                      );
-                  if (dialogContext.mounted) Navigator.pop(dialogContext);
-                } catch (error) {
-                  if (dialogContext.mounted) {
-                    ScaffoldMessenger.of(
-                      dialogContext,
-                    ).showSnackBar(SnackBar(content: Text('$error')));
-                  }
-                }
-              },
-              child: const Text('Add stock'),
-            ),
-          ],
         ),
       );
+      if (result == null || !mounted) return;
+      final entries = ref.read(feedScheduleProvider).valueOrNull;
+      if (entries == null) return;
+      final minutes = result.time.hour * 60 + result.time.minute;
+      final replacement =
+          (entry ??
+                  FeedScheduleEntry(
+                    id: DateTime.now().microsecondsSinceEpoch.toString(),
+                    name: result.name,
+                    minutesAfterMidnight: minutes,
+                  ))
+              .copyWith(name: result.name, minutesAfterMidnight: minutes);
+      final updated = entry == null
+          ? [...entries, replacement]
+          : entries
+                .map((item) => item.id == entry.id ? replacement : item)
+                .toList();
+      try {
+        await ref.read(feedScheduleProvider.notifier).saveEntries(updated);
+      } catch (error) {
+        _showScheduleError(error);
+      }
     } finally {
-      name.dispose();
-      quantity.dispose();
+      nameController.dispose();
     }
   }
 
@@ -178,7 +257,10 @@ class _FeedPageState extends ConsumerState<FeedPage> {
             children: [
               DropdownButtonFormField<String>(
                 initialValue: stockId,
-                decoration: const InputDecoration(labelText: 'Feed type'),
+                decoration: const InputDecoration(
+                  labelText: 'Feed type',
+                  prefixIcon: Icon(Icons.grass_rounded),
+                ),
                 items: [
                   for (final item in snapshot.stock)
                     DropdownMenuItem(value: item.id, child: Text(item.name)),
@@ -191,7 +273,10 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
-                decoration: const InputDecoration(labelText: 'Amount fed'),
+                decoration: const InputDecoration(
+                  labelText: 'Amount fed',
+                  prefixIcon: Icon(Icons.straighten_rounded),
+                ),
               ),
             ],
           ),
@@ -279,118 +364,234 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   }
 }
 
-class _Dashboard extends StatelessWidget {
+class _Dashboard extends StatefulWidget {
   const _Dashboard({
     required this.snapshot,
     required this.schedule,
+    required this.currency,
     required this.onScheduleChanged,
-    required this.onAddFeed,
-    required this.onRecord,
-    required this.onOrder,
+    required this.onReminderChanged,
+    required this.onEditSchedule,
+    required this.onDeleteSchedule,
   });
+
   final FeedSnapshot snapshot;
-  final Map<String, bool> schedule;
-  final void Function(String, bool) onScheduleChanged;
-  final VoidCallback onAddFeed, onRecord, onOrder;
+  final List<FeedScheduleEntry> schedule;
+  final String currency;
+  final void Function(FeedScheduleEntry, bool) onScheduleChanged;
+  final void Function(FeedScheduleEntry, bool) onReminderChanged;
+  final void Function(FeedScheduleEntry?) onEditSchedule;
+  final void Function(FeedScheduleEntry) onDeleteSchedule;
+
+  @override
+  State<_Dashboard> createState() => _DashboardState();
+}
+
+class _DashboardState extends State<_Dashboard> {
+  late final PageController _pageController;
+  int _selectedSlide = 0;
+
+  static const _slides = [
+    ('Today', Icons.schedule_rounded),
+    ('Consumption', Icons.restaurant_rounded),
+    ('Analytics', Icons.insights_rounded),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController = PageController();
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _selectSlide(int index) {
+    setState(() => _selectedSlide = index);
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = widget.snapshot;
+    final schedule = widget.schedule;
     final usedToday = snapshot.usage
         .where((item) => _isToday(item.usedAt))
         .fold<double>(0, (sum, item) => sum + item.quantity);
-    final low = snapshot.stock.where((item) => item.quantity <= 50).length;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 104),
+    final usageUnit = _usageUnit(snapshot.usage, snapshot.stock);
+    final nextSchedule = _nextScheduleName(schedule);
+
+    return Column(
       children: [
-        Text(
-          'Today’s feed plan',
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'Monitor stock, feeding routines and consumption at a glance.',
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: AppColors.mutedText),
-        ),
-        const SizedBox(height: 20),
-        _SummaryGrid(
-          metrics: [
-            _Metric(
-              'Total feed stock',
-              _quantity(snapshot.totalQuantity),
-              _stockUnit(snapshot.stock),
-              Icons.inventory_2_rounded,
-              AppColors.primaryGreen,
-            ),
-            _Metric(
-              'Used today',
-              _quantity(usedToday),
-              _usageUnit(snapshot.usage, snapshot.stock),
-              Icons.restaurant_rounded,
-              AppColors.aqua,
-            ),
-            _Metric(
-              'Low stock alert',
-              '$low',
-              low == 1 ? 'feed type' : 'feed types',
-              Icons.warning_amber_rounded,
-              AppColors.warning,
-            ),
-            const _Metric(
-              'Monthly feed cost',
-              '—',
-              'record costs to track',
-              Icons.payments_rounded,
-              AppColors.violet,
-            ),
-          ],
-        ),
-        const SizedBox(height: 28),
-        const _SectionHeader(title: 'Quick actions'),
-        const SizedBox(height: 12),
-        _QuickActions(onAdd: onAddFeed, onRecord: onRecord, onOrder: onOrder),
-        const SizedBox(height: 28),
-        const _SectionHeader(title: 'Feeding schedule', action: 'Today'),
-        const SizedBox(height: 12),
-        _ScheduleCard(values: schedule, onChanged: onScheduleChanged),
-        const SizedBox(height: 28),
-        _SectionHeader(
-          title: 'Feed inventory',
-          action: '${snapshot.stock.length} types',
-        ),
-        const SizedBox(height: 12),
-        if (snapshot.stock.isEmpty)
-          const _EmptyInventory()
-        else
-          ...snapshot.stock.map(
-            (stock) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _InventoryCard(stock: stock),
-            ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: Row(
+            children: [
+              for (var index = 0; index < _slides.length; index++)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: _SlideSelector(
+                      label: _slides[index].$1,
+                      icon: _slides[index].$2,
+                      selected: index == _selectedSlide,
+                      onTap: () => _selectSlide(index),
+                    ),
+                  ),
+                ),
+            ],
           ),
-        const SizedBox(height: 18),
-        _SectionHeader(
-          title: 'Daily consumption',
-          action:
-              '${_quantity(usedToday)} ${_usageUnit(snapshot.usage, snapshot.stock)}',
         ),
-        const SizedBox(height: 12),
-        _DailyConsumption(usage: snapshot.usage),
-        const SizedBox(height: 28),
-        const _SectionHeader(title: 'Feed analytics', action: 'Last 7 days'),
-        const SizedBox(height: 12),
-        _AnalyticsCard(usage: snapshot.usage),
-        const SizedBox(height: 28),
-        const _SectionHeader(title: 'Alerts'),
-        const SizedBox(height: 12),
-        _AlertsCard(
-          lowStock: low,
-          afternoonDone: schedule['Afternoon'] == true,
+        Expanded(
+          child: PageView(
+            controller: _pageController,
+            onPageChanged: (index) => setState(() => _selectedSlide = index),
+            children: [
+              _FeedSlide(
+                title: 'Feeding schedule',
+                subtitle: 'Today’s feeding times and completion.',
+                child: _ScheduleCard(
+                  values: schedule,
+                  highlightedName: nextSchedule,
+                  onChanged: widget.onScheduleChanged,
+                  onReminderChanged: widget.onReminderChanged,
+                  onEdit: widget.onEditSchedule,
+                  onDelete: widget.onDeleteSchedule,
+                  onAdd: () => widget.onEditSchedule(null),
+                ),
+              ),
+              _FeedSlide(
+                title: 'Daily consumption',
+                subtitle: 'Feed used and recorded today.',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _SummaryGrid(
+                      metrics: [
+                        _Metric(
+                          'Used today',
+                          _quantity(usedToday),
+                          usageUnit,
+                          Icons.restaurant_rounded,
+                          AppColors.aqua,
+                        ),
+                        _Metric(
+                          'Monthly feed cost',
+                          snapshot.hasMonthlyFeedCost
+                              ? '${widget.currency} ${snapshot.monthlyFeedCost.toStringAsFixed(2)}'
+                              : '—',
+                          snapshot.hasMonthlyFeedCost
+                              ? 'since the start of this month'
+                              : 'add unit costs to feed stock',
+                          Icons.payments_rounded,
+                          AppColors.violet,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    _DailyConsumption(usage: snapshot.usage),
+                  ],
+                ),
+              ),
+              _FeedSlide(
+                title: 'Feed analytics',
+                subtitle: 'Consumption trends over the last 7 days.',
+                child: _AnalyticsCard(usage: snapshot.usage),
+              ),
+            ],
+          ),
         ),
       ],
     );
   }
+}
+
+class _SlideSelector extends StatelessWidget {
+  const _SlideSelector({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    child: InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.primaryContainer : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: selected ? AppColors.primaryGreen : AppColors.mutedText,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: selected ? AppColors.deepGreen : AppColors.mutedText,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _FeedSlide extends StatelessWidget {
+  const _FeedSlide({
+    required this.title,
+    required this.subtitle,
+    required this.child,
+  });
+
+  final String title;
+  final String subtitle;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    key: PageStorageKey<String>(title),
+    padding: const EdgeInsets.fromLTRB(20, 16, 20, 160),
+    children: [
+      Text(title, style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: 4),
+      Text(
+        subtitle,
+        style: Theme.of(
+          context,
+        ).textTheme.bodyMedium?.copyWith(color: AppColors.mutedText),
+      ),
+      const SizedBox(height: 20),
+      child,
+    ],
+  );
 }
 
 class _Metric {
@@ -470,112 +671,60 @@ class _SummaryCard extends StatelessWidget {
   );
 }
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, this.action});
-  final String title;
-  final String? action;
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Expanded(
-        child: Text(title, style: Theme.of(context).textTheme.titleLarge),
-      ),
-      if (action != null)
-        Text(
-          action!,
-          style: Theme.of(
-            context,
-          ).textTheme.labelLarge?.copyWith(color: AppColors.primaryGreen),
-        ),
-    ],
-  );
-}
-
-class _QuickActions extends StatelessWidget {
-  const _QuickActions({
-    required this.onAdd,
-    required this.onRecord,
-    required this.onOrder,
-  });
-  final VoidCallback onAdd, onRecord, onOrder;
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      _Action(
-        icon: Icons.add_circle_outline_rounded,
-        label: 'Add Feed',
-        onTap: onAdd,
-      ),
-      _Action(icon: Icons.edit_note_rounded, label: 'Record', onTap: onRecord),
-      _Action(icon: Icons.sync_rounded, label: 'Update', onTap: onAdd),
-      _Action(
-        icon: Icons.shopping_cart_outlined,
-        label: 'Order',
-        onTap: onOrder,
-      ),
-    ],
-  );
-}
-
-class _Action extends StatelessWidget {
-  const _Action({required this.icon, required this.label, required this.onTap});
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) => Expanded(
-    child: InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppColors.primaryContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: AppColors.deepGreen, size: 21),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              label,
-              style: Theme.of(context).textTheme.labelSmall,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
 class _ScheduleCard extends StatelessWidget {
-  const _ScheduleCard({required this.values, required this.onChanged});
-  final Map<String, bool> values;
-  final void Function(String, bool) onChanged;
+  const _ScheduleCard({
+    required this.values,
+    required this.highlightedName,
+    required this.onChanged,
+    required this.onReminderChanged,
+    required this.onEdit,
+    required this.onDelete,
+    required this.onAdd,
+  });
+  final List<FeedScheduleEntry> values;
+  final String? highlightedName;
+  final void Function(FeedScheduleEntry, bool) onChanged;
+  final void Function(FeedScheduleEntry, bool) onReminderChanged;
+  final ValueChanged<FeedScheduleEntry> onEdit;
+  final ValueChanged<FeedScheduleEntry> onDelete;
+  final VoidCallback onAdd;
   @override
   Widget build(BuildContext context) {
-    const items = [
-      ('Morning', '06:30', 'Pens A1, A2'),
-      ('Afternoon', '13:00', 'Pens B1, B2'),
-      ('Evening', '17:30', 'Sow house'),
-    ];
+    final items = [...values]
+      ..sort(
+        (first, second) =>
+            first.minutesAfterMidnight.compareTo(second.minutesAfterMidnight),
+      );
     return Card(
       child: Column(
         children: [
           for (var index = 0; index < items.length; index++) ...[
             _ScheduleRow(
-              name: items[index].$1,
-              time: items[index].$2,
-              pens: items[index].$3,
-              checked: values[items[index].$1] ?? false,
-              onChanged: (value) => onChanged(items[index].$1, value),
+              entry: items[index],
+              checked: items[index].completed,
+              highlighted: items[index].name == highlightedName,
+              onChanged: (value) => onChanged(items[index], value),
+              onReminderChanged: (value) =>
+                  onReminderChanged(items[index], value),
+              onEdit: () => onEdit(items[index]),
+              onDelete: () => onDelete(items[index]),
             ),
             if (index < items.length - 1) const Divider(height: 1),
           ],
+          if (items.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('No feeding times yet. Add your daily schedule.'),
+            ),
+          const Divider(height: 1),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add feeding time'),
+            ),
+          ),
         ],
       ),
     );
@@ -584,143 +733,144 @@ class _ScheduleCard extends StatelessWidget {
 
 class _ScheduleRow extends StatelessWidget {
   const _ScheduleRow({
-    required this.name,
-    required this.time,
-    required this.pens,
+    required this.entry,
     required this.checked,
+    required this.highlighted,
     required this.onChanged,
+    required this.onReminderChanged,
+    required this.onEdit,
+    required this.onDelete,
   });
-  final String name, time, pens;
+  final FeedScheduleEntry entry;
   final bool checked;
+  final bool highlighted;
   final ValueChanged<bool> onChanged;
-  @override
-  Widget build(BuildContext context) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-    leading: Container(
-      width: 40,
-      height: 40,
-      decoration: BoxDecoration(
-        color: checked ? AppColors.successContainer : AppColors.surfaceMuted,
-        shape: BoxShape.circle,
-      ),
-      child: Icon(
-        checked ? Icons.check_rounded : Icons.schedule_rounded,
-        color: checked ? AppColors.success : AppColors.primaryGreen,
-      ),
-    ),
-    title: Text(
-      '$name  ·  $time',
-      style: Theme.of(context).textTheme.titleSmall,
-    ),
-    subtitle: Text(pens),
-    trailing: Checkbox(
-      value: checked,
-      onChanged: (value) => onChanged(value ?? false),
-    ),
-  );
-}
+  final ValueChanged<bool> onReminderChanged;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
 
-class _InventoryCard extends StatelessWidget {
-  const _InventoryCard({required this.stock});
-  final FeedStock stock;
   @override
   Widget build(BuildContext context) {
-    final low = stock.quantity <= 50;
-    final level = (stock.quantity / 500).clamp(0.0, 1.0);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
+    final time = TimeOfDay(
+      hour: entry.hour,
+      minute: entry.minute,
+    ).format(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: checked
+            ? AppColors.successContainer.withValues(alpha: .45)
+            : highlighted
+            ? AppColors.warningContainer.withValues(alpha: .55)
+            : null,
+        border: highlighted
+            ? Border.all(color: AppColors.warmGold.withValues(alpha: .5))
+            : null,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 4, 8, 8),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: checked
+                      ? AppColors.successContainer
+                      : highlighted
+                      ? AppColors.warningContainer
+                      : AppColors.surfaceMuted,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  checked ? Icons.check_rounded : Icons.schedule_rounded,
+                  color: checked
+                      ? AppColors.success
+                      : highlighted
+                      ? AppColors.warning
+                      : AppColors.primaryGreen,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: highlighted ? AppColors.deepGreen : null,
+                        fontWeight: highlighted ? FontWeight.w700 : null,
+                      ),
+                    ),
+                    Text(
+                      time,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppColors.mutedText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (highlighted && !checked)
                 Container(
-                  padding: const EdgeInsets.all(9),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
-                    color: AppColors.primaryContainer,
-                    borderRadius: BorderRadius.circular(10),
+                    color: AppColors.warningContainer,
+                    borderRadius: BorderRadius.circular(20),
                   ),
-                  child: const Icon(
-                    Icons.grass_rounded,
-                    color: AppColors.primaryGreen,
-                  ),
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Text(
-                    stock.name,
-                    style: Theme.of(context).textTheme.titleMedium,
+                  child: const Text(
+                    'Next',
+                    style: TextStyle(
+                      color: AppColors.warning,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-                Text(
-                  '${_quantity(stock.quantity)} ${stock.unit}',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: low ? AppColors.danger : AppColors.deepGreen,
-                  ),
+              PopupMenuButton<String>(
+                tooltip: 'Edit feeding time',
+                onSelected: (action) {
+                  if (action == 'edit') onEdit();
+                  if (action == 'delete') onDelete();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'edit', child: Text('Edit')),
+                  PopupMenuItem(value: 'delete', child: Text('Delete')),
+                ],
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 48),
+            child: Row(
+              children: [
+                const Icon(Icons.notifications_outlined, size: 18),
+                const SizedBox(width: 6),
+                const Expanded(child: Text('Phone reminder')),
+                Switch(
+                  value: entry.remindersEnabled,
+                  onChanged: onReminderChanged,
+                ),
+                const SizedBox(width: 4),
+                const Text('Done'),
+                Checkbox(
+                  value: checked,
+                  onChanged: (value) => onChanged(value ?? false),
                 ),
               ],
-            ),
-            const SizedBox(height: 11),
-            Text(
-              'Supplier: ${stock.location?.trim().isNotEmpty == true ? stock.location : 'Not assigned'}  •  Cost: —',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: AppColors.mutedText),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Expiry: Not recorded',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: low ? AppColors.warning : AppColors.mutedText,
-              ),
-            ),
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: level,
-                minHeight: 7,
-                color: low ? AppColors.warning : AppColors.primaryGreen,
-                backgroundColor: AppColors.primaryContainer,
-              ),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              low
-                  ? 'Low stock — reorder soon'
-                  : '${(level * 100).round()}% of target stock',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: low ? AppColors.warning : AppColors.mutedText,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyInventory extends StatelessWidget {
-  const _EmptyInventory();
-  @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        children: [
-          const Icon(Icons.inventory_2_outlined, color: AppColors.mutedText),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'No feed has been added yet. Use Add Feed to begin tracking your inventory.',
-              style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _DailyConsumption extends StatelessWidget {
@@ -825,31 +975,6 @@ class _AnalyticsCard extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            const Divider(height: 1),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                const Icon(
-                  Icons.trending_up_rounded,
-                  size: 18,
-                  color: AppColors.violet,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Feed cost trend',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                ),
-                Text(
-                  'Awaiting cost data',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.labelSmall?.copyWith(color: AppColors.mutedText),
-                ),
-              ],
-            ),
           ],
         ),
       ),
@@ -896,49 +1021,6 @@ class _ChartBar extends StatelessWidget {
         ),
       ),
     ],
-  );
-}
-
-class _AlertsCard extends StatelessWidget {
-  const _AlertsCard({required this.lowStock, required this.afternoonDone});
-  final int lowStock;
-  final bool afternoonDone;
-  @override
-  Widget build(BuildContext context) => Card(
-    child: Column(
-      children: [
-        _AlertRow(
-          icon: Icons.warning_amber_rounded,
-          color: AppColors.warning,
-          title: lowStock == 0
-              ? 'No low-stock feed'
-              : '$lowStock low-stock alert${lowStock == 1 ? '' : 's'}',
-          detail: lowStock == 0
-              ? 'All tracked feed is above the reorder level.'
-              : 'Review inventory and place an order soon.',
-        ),
-        const Divider(height: 1),
-        const _AlertRow(
-          icon: Icons.event_busy_rounded,
-          color: AppColors.danger,
-          title: 'Expiry dates not recorded',
-          detail: 'Add expiry details to receive expiry reminders.',
-        ),
-        const Divider(height: 1),
-        _AlertRow(
-          icon: afternoonDone
-              ? Icons.check_circle_outline_rounded
-              : Icons.notifications_active_outlined,
-          color: afternoonDone ? AppColors.success : AppColors.warning,
-          title: afternoonDone
-              ? 'Afternoon feeding complete'
-              : 'Afternoon feeding is pending',
-          detail: afternoonDone
-              ? 'The scheduled pens have been checked off.'
-              : 'Due at 13:00 for Pens B1, B2.',
-        ),
-      ],
-    ),
   );
 }
 
@@ -1052,6 +1134,22 @@ String _stockUnit(List<FeedStock> stock) => stock.isEmpty
     : 'mixed units';
 String _usageUnit(List<FeedUsage> usage, List<FeedStock> stock) =>
     usage.isNotEmpty ? usage.first.unit : _stockUnit(stock);
+String? _nextScheduleName(List<FeedScheduleEntry> entries) {
+  final schedule = [...entries]
+    ..sort(
+      (first, second) =>
+          first.minutesAfterMidnight.compareTo(second.minutesAfterMidnight),
+    );
+  final now = DateTime.now();
+  final currentMinutes = now.hour * 60 + now.minute;
+  for (final entry in schedule) {
+    if (!entry.completed && entry.minutesAfterMidnight <= currentMinutes) {
+      return entry.name;
+    }
+  }
+  return schedule.where((entry) => !entry.completed).firstOrNull?.name;
+}
+
 bool _isToday(DateTime value) {
   final now = DateTime.now();
   return value.year == now.year &&

@@ -9,9 +9,15 @@ abstract interface class AuthRepository {
     String password, {
     bool rememberMe = false,
   });
-  Future<Session> verifyLoginOtp(String challengeId, String code);
-  Future<Session> loginWithGoogle(String idToken);
-  Future<Session> register({
+  Future<LoginChallenge> resendLoginOtp(String challengeId);
+  Future<Session> verifyLoginOtp(
+    String challengeId,
+    String code, {
+    String? preferredFarmName,
+  });
+  Future<LoginChallenge> loginWithGoogle(String idToken);
+  Future<LoginChallenge> loginWithApple(String idToken);
+  Future<LoginChallenge> register({
     required String name,
     required String email,
     required String phone,
@@ -20,6 +26,8 @@ abstract interface class AuthRepository {
     String? farmName,
     String? inviteCode,
     int motherPigCount = 0,
+    int malePigCount = 0,
+    int femalePigCount = 0,
     List<Map<String, dynamic>> pigletGroups = const [],
     int? pregnantPigCount,
   });
@@ -27,4 +35,13 @@ abstract interface class AuthRepository {
   Future<Session?> refreshSession();
   Future<Session> selectFarm(Farm farm);
   Future<void> forgotPassword(String email);
+  Future<void> verifyPasswordResetCode({
+    required String email,
+    required String code,
+  });
+  Future<void> resetPassword({
+    required String token,
+    required String email,
+    required String password,
+  });
 }

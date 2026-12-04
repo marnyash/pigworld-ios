@@ -1,9 +1,11 @@
+import '../../../../core/utils/date_utils.dart';
+
 class HealthRecord {
   final String id;
   final String farmId;
   final String pigId;
-  final String rfid;
-  final String type; // 'vaccination', 'treatment', 'deworming', 'mortality'
+  final String
+  type; // 'vaccination', 'treatment', 'deworming', 'mortality', or 'lifecycle'
   final String status; // 'healthy', 'recovering', 'critical', 'deceased'
   final List<String> symptoms;
   final String? diagnosis;
@@ -21,7 +23,6 @@ class HealthRecord {
     required this.id,
     required this.farmId,
     required this.pigId,
-    required this.rfid,
     required this.type,
     required this.status,
     required this.symptoms,
@@ -38,11 +39,16 @@ class HealthRecord {
   });
 
   factory HealthRecord.fromJson(Map<String, dynamic> json) {
+    final visitDate =
+        parseApiDate(json['visit_date']) ?? parseApiDate(json['created_at']);
+    if (visitDate == null) {
+      throw const FormatException('Health record has an invalid visit date.');
+    }
+
     return HealthRecord(
-      id: json['id'] as String? ?? '',
-      farmId: json['farm_id'] as String? ?? '',
-      pigId: json['pig_id'] as String? ?? '',
-      rfid: json['rfid'] as String? ?? '',
+      id: json['id']?.toString() ?? '',
+      farmId: json['farm_id']?.toString() ?? '',
+      pigId: json['pig_id']?.toString() ?? '',
       type: json['type'] as String? ?? 'treatment',
       status: json['status'] as String? ?? 'healthy',
       symptoms: List<String>.from((json['symptoms'] as List<dynamic>?) ?? []),
@@ -50,22 +56,14 @@ class HealthRecord {
       medication: json['medication'] as String?,
       dosage: json['dosage'] as String?,
       veterinarian: json['veterinarian'] as String?,
-      visitDate:
-          DateTime.tryParse(json['visit_date'] as String? ?? '') ??
-          DateTime.now(),
-      nextCheckupDate: DateTime.tryParse(
-        json['next_checkup_date'] as String? ?? '',
-      ),
+      visitDate: visitDate,
+      nextCheckupDate: parseApiDate(json['next_checkup_date']),
       notes: json['notes'] as String?,
       attachmentUrls: List<String>.from(
         (json['attachment_urls'] as List<dynamic>?) ?? [],
       ),
-      createdAt:
-          DateTime.tryParse(json['created_at'] as String? ?? '') ??
-          DateTime.now(),
-      updatedAt:
-          DateTime.tryParse(json['updated_at'] as String? ?? '') ??
-          DateTime.now(),
+      createdAt: parseApiDate(json['created_at']) ?? visitDate,
+      updatedAt: parseApiDate(json['updated_at']) ?? visitDate,
     );
   }
 
@@ -73,7 +71,6 @@ class HealthRecord {
     'id': id,
     'farm_id': farmId,
     'pig_id': pigId,
-    'rfid': rfid,
     'type': type,
     'status': status,
     'symptoms': symptoms,

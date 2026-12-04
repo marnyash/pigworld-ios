@@ -6,6 +6,13 @@ class VerifyLoginOtp {
 
   final AuthRepository repository;
 
-  Future<Session> call(String challengeId, String code) =>
-      repository.verifyLoginOtp(challengeId, code);
+  Future<Session> call(
+    String challengeId,
+    String code, {
+    String? preferredFarmName,
+  }) => repository.verifyLoginOtp(
+    challengeId,
+    code,
+    preferredFarmName: preferredFarmName,
+  );
 }

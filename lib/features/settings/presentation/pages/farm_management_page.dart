@@ -9,6 +9,7 @@ import '../../../../security/authorization/roles.dart';
 import '../../../auth/domain/entities/session.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/entities/farm_join_request.dart';
+import '../../domain/entities/farm_member.dart';
 import '../providers/farm_team_provider.dart';
 import '../providers/farm_access_provider.dart';
 
@@ -22,6 +23,13 @@ class FarmManagementPage extends ConsumerWidget {
     final access = ref.watch(farmAccessProvider);
     final team = ref.watch(farmTeamProvider);
     final isOwner = role == UserRole.farmOwner;
+    final canViewMembers =
+        isOwner ||
+        (session != null &&
+            (access.valueOrNull
+                    ?.permissionsFor(session.user.id)
+                    .contains(AppPermission.manageMembers) ??
+                false));
     return Scaffold(
       appBar: AppBar(title: const Text('My team')),
       body: RefreshIndicator(
@@ -34,19 +42,159 @@ class FarmManagementPage extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            Text(
-              isOwner
-                  ? (session?.selectedFarm?.name ?? 'Your farms')
-                  : 'Find a farm to work with',
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              isOwner
-                  ? 'Manage members, review join requests, and create additional farms.'
-                  : 'Send a request to a farm owner. You can join after they approve it.',
-            ),
-            if (!isOwner) ...[
+            if (isOwner) ...[
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [AppColors.primaryGreen, AppColors.deepGreen],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.deepGreen.withValues(alpha: 0.16),
+                      blurRadius: 18,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: const Icon(
+                            Icons.groups_2_outlined,
+                            color: Colors.white,
+                            size: 30,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Text(
+                            session?.selectedFarm?.name ?? 'Your farm team',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.people_alt_outlined,
+                                color: Colors.white70,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                access.when(
+                                  data: (state) =>
+                                      '${state.members.length} members',
+                                  loading: () => 'Loading members',
+                                  error: (_, _) => 'Members unavailable',
+                                ),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Spacer(),
+                              const Text(
+                                'Join code',
+                                style: TextStyle(color: Colors.white70),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: session?.selectedFarm?.inviteCode == null
+                                    ? const Text(
+                                        'Unavailable',
+                                        style: TextStyle(color: Colors.white70),
+                                      )
+                                    : SelectableText(
+                                        session!.selectedFarm!.inviteCode!,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 1,
+                                        ),
+                                      ),
+                              ),
+                              if (session?.selectedFarm?.inviteCode != null)
+                                IconButton(
+                                  tooltip: 'Copy invite code',
+                                  visualDensity: VisualDensity.compact,
+                                  color: Colors.white,
+                                  icon: const Icon(
+                                    Icons.copy_outlined,
+                                    size: 18,
+                                  ),
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(
+                                        text:
+                                            session!.selectedFarm!.inviteCode!,
+                                      ),
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Invite code copied.'),
+                                      ),
+                                    );
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
+            if (!canViewMembers) ...[
+              Text(
+                'Send a join request',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Send a request to a farm owner. You can join after they approve it.',
+              ),
+            ],
+            if (!canViewMembers) ...[
               const SizedBox(height: 20),
               _JoinFarmCard(ref: ref),
               const SizedBox(height: 24),
@@ -76,58 +224,6 @@ class FarmManagementPage extends ConsumerWidget {
                   ),
                 ],
               ),
-              if (isOwner && session?.selectedFarm?.inviteCode != null) ...[
-                const SizedBox(height: 20),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
-                          children: [
-                            Icon(Icons.person_add_alt_1_outlined),
-                            SizedBox(width: 10),
-                            Text('Register a manager or worker'),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Share this code. They choose Farm manager or Farm worker during account creation and enter it to join your farm.',
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: SelectableText(
-                                session!.selectedFarm!.inviteCode!,
-                                style: Theme.of(context).textTheme.titleLarge
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Copy invite code',
-                              icon: const Icon(Icons.copy_outlined),
-                              onPressed: () {
-                                Clipboard.setData(
-                                  ClipboardData(
-                                    text: session.selectedFarm!.inviteCode!,
-                                  ),
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Invite code copied.'),
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
               const SizedBox(height: 20),
               Text(
                 'Join requests',
@@ -143,13 +239,13 @@ class FarmManagementPage extends ConsumerWidget {
               ),
             ],
             const SizedBox(height: 20),
-            if (isOwner && session?.selectedFarm != null)
+            if (canViewMembers && session?.selectedFarm != null)
               Text(
                 'People with access',
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             const SizedBox(height: 8),
-            if (isOwner && session?.selectedFarm != null)
+            if (canViewMembers && session?.selectedFarm != null)
               access.when(
                 loading: () => const Center(
                   child: Padding(
@@ -163,73 +259,119 @@ class FarmManagementPage extends ConsumerWidget {
                 ),
                 data: (state) => Column(
                   children: [
-                    for (final member in state.members) ...[
+                    for (final member in state.members)
                       Card(
-                        child: ListTile(
-                          leading: CircleAvatar(
-                            child: Icon(
-                              member.role == UserRole.farmOwner
-                                  ? Icons.business
-                                  : member.role == UserRole.farmManager
-                                  ? Icons.manage_accounts
-                                  : Icons.agriculture,
-                            ),
-                          ),
-                          title: Text(member.name),
-                          subtitle: Text(
-                            '${_roleName(member.role)}\n${member.email}',
-                          ),
-                          isThreeLine: true,
-                        ),
-                      ),
-                      if (isOwner && member.role != UserRole.farmOwner)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: 16),
-                                  child: Text('Policies'),
-                                ),
-                                for (final policy in const [
-                                  (AppPermission.manageHerd, 'Manage herd'),
-                                  (
-                                    AppPermission.manageBreeding,
-                                    'Manage breeding',
-                                  ),
-                                  (AppPermission.manageFeed, 'Manage feed'),
-                                  (
-                                    AppPermission.manageFinance,
-                                    'Manage finances',
-                                  ),
-                                  (AppPermission.manageSales, 'Manage sales'),
-                                  (AppPermission.viewReports, 'View reports'),
-                                  (
-                                    AppPermission.manageMembers,
-                                    'Manage team members',
-                                  ),
-                                ])
-                                  CheckboxListTile(
-                                    dense: true,
-                                    value: member.permissions.contains(
-                                      policy.$1,
+                        clipBehavior: Clip.antiAlias,
+                        child: isOwner
+                            ? ExpansionTile(
+                                leading: CircleAvatar(
+                                  backgroundColor: AppColors.primaryGreen
+                                      .withValues(alpha: 0.12),
+                                  foregroundColor: AppColors.deepGreen,
+                                  child: Text(
+                                    member.name.trim().isEmpty
+                                        ? '?'
+                                        : member.name.trim()[0].toUpperCase(),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
                                     ),
-                                    title: Text(policy.$2),
-                                    onChanged: (value) => ref
-                                        .read(farmAccessProvider.notifier)
-                                        .togglePermission(
-                                          member.id,
+                                  ),
+                                ),
+                                title: Text(
+                                  member.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${member.email}\n${_roleName(member.role)}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                children: [
+                                  if (member.role == UserRole.farmOwner)
+                                    const ListTile(
+                                      dense: true,
+                                      title: Text(
+                                        'Farm owners always have full access.',
+                                      ),
+                                    )
+                                  else ...[
+                                    const Divider(height: 1),
+                                    for (final policy in const [
+                                      (
+                                        AppPermission.manageHerd,
+                                        'Herd & animal health',
+                                      ),
+                                      (
+                                        AppPermission.manageBreeding,
+                                        'Insemination',
+                                      ),
+                                      (
+                                        AppPermission.manageFeed,
+                                        'Feed & inventory',
+                                      ),
+                                      (AppPermission.manageFinance, 'Finances'),
+                                      (
+                                        AppPermission.viewSales,
+                                        'View sales & customers',
+                                      ),
+                                      (
+                                        AppPermission.manageSales,
+                                        'Manage sales',
+                                      ),
+                                      (AppPermission.viewTasks, 'View tasks'),
+                                      (
+                                        AppPermission.manageTasks,
+                                        'Manage tasks',
+                                      ),
+                                      (
+                                        AppPermission.viewReports,
+                                        'View reports',
+                                      ),
+                                      (
+                                        AppPermission.manageMembers,
+                                        'Manage team members',
+                                      ),
+                                    ])
+                                      CheckboxListTile(
+                                        dense: true,
+                                        value: member.permissions.contains(
+                                          policy.$1,
+                                        ),
+                                        title: Text(policy.$2),
+                                        onChanged: (value) => _updatePermission(
+                                          context,
+                                          ref,
+                                          member,
                                           policy.$1,
                                           value ?? false,
                                         ),
+                                      ),
+                                  ],
+                                ],
+                              )
+                            : ListTile(
+                                leading: CircleAvatar(
+                                  backgroundColor: AppColors.primaryGreen
+                                      .withValues(alpha: 0.12),
+                                  foregroundColor: AppColors.deepGreen,
+                                  child: Text(
+                                    member.name.trim().isEmpty
+                                        ? '?'
+                                        : member.name.trim()[0].toUpperCase(),
                                   ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
+                                ),
+                                title: Text(member.name),
+                                subtitle: Text(
+                                  '${member.email}\n${_roleName(member.role)}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                      ),
                   ],
                 ),
               ),
@@ -237,6 +379,25 @@ class FarmManagementPage extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _updatePermission(
+    BuildContext context,
+    WidgetRef ref,
+    FarmMember member,
+    AppPermission permission,
+    bool allowed,
+  ) async {
+    try {
+      await ref
+          .read(farmAccessProvider.notifier)
+          .togglePermission(member.id, permission, allowed);
+    } on Object catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update policy: $error')),
+      );
+    }
   }
 
   static Future<void> _showAddFarmDialog(
@@ -320,7 +481,7 @@ class FarmManagementPage extends ConsumerWidget {
     UserRole.farmOwner => 'Farm owner',
     UserRole.farmManager => 'Farm manager',
     UserRole.farmWorker => 'Farm worker',
-    _ => role.name,
+    _ => role.value,
   };
 }
 

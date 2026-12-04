@@ -4,12 +4,19 @@ abstract final class AppRoutes {
   static const home = '/';
   static const herd = '/herd';
   static const health = '/health';
+  static const medication = '/health/medication';
+  static const deworming = '/health/deworming';
+  static const mortality = '/health/mortality';
   static const breeding = '/breeding';
+  static const pregnancy = '/pregnancy';
   static const settings = '/settings';
+  static const settingsDetails = '/settings/details';
   static const feed = '/feed';
+  static const tasks = '/tasks';
   static const growth = '/growth';
   static const finance = '/finance';
   static const salesAndExpenses = '/sales-and-expenses';
+  static const buyers = '/buyers';
   static const inventory = '/inventory';
   static const reports = '/reports';
   static const workers = '/workers';
@@ -19,8 +26,10 @@ abstract final class AppRoutes {
   static const support = '/support';
   static const about = '/about';
   static const splash = '/splash';
+  static const pinLock = '/pin-lock';
   static const login = '/login';
   static const forgotPassword = '/forgot-password';
+  static const resetPassword = '/reset-password';
   static const otpVerification = '/otp-verification';
   static const farmSelection = '/farm-selection';
   static const farmManagement = '/farm-management';
@@ -31,6 +40,8 @@ abstract final class AppRoutes {
   static const accountType = '/account-type';
   static const herdSetup = '/herd-setup';
   static const subscription = '/subscription';
+  static const billing = '/billing';
+  static const paymentMethod = '/payment-method';
   static const paymentStatus = '/payment-status';
   static const createAccount = '/create-account';
 }

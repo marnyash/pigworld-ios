@@ -48,6 +48,8 @@ class AuthLocalDataSourceImpl implements AuthLocalDataSource {
                 location: farm.location,
                 inviteCode: farm.inviteCode,
                 motherPigCount: farm.motherPigCount,
+                malePigCount: farm.malePigCount,
+                femalePigCount: farm.femalePigCount,
                 registeredPigletCount: farm.registeredPigletCount,
                 pregnantPigCount: farm.pregnantPigCount,
               ).toJson(),
@@ -110,6 +112,8 @@ class AuthLocalDataSourceImpl implements AuthLocalDataSource {
         location: farm.location,
         inviteCode: farm.inviteCode,
         motherPigCount: farm.motherPigCount,
+        malePigCount: farm.malePigCount,
+        femalePigCount: farm.femalePigCount,
         registeredPigletCount: farm.registeredPigletCount,
         pregnantPigCount: farm.pregnantPigCount,
       ).toJson(),
@@ -117,5 +121,17 @@ class AuthLocalDataSourceImpl implements AuthLocalDataSource {
   );
 
   @override
-  Future<void> clear() => _storage.deleteAll();
+  Future<void> clear() async {
+    for (final key in const [
+      AuthService.accessTokenKey,
+      AuthService.refreshTokenKey,
+      AuthService.userProfileKey,
+      AuthService.farmsKey,
+      AuthService.selectedFarmKey,
+      AuthService.rememberMeKey,
+      AuthService.sessionTimestampKey,
+    ]) {
+      await _storage.delete(key: key);
+    }
+  }
 }

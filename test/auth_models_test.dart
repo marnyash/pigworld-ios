@@ -29,11 +29,15 @@ void main() {
       role: UserRole.farmOwner,
       farmName: 'Green Valley Farm',
       motherPigCount: 12,
+      malePigCount: 3,
+      femalePigCount: 15,
     ).toJson();
 
     expect(payload['phone'], '+15551234567');
     expect(payload['farm_name'], 'Green Valley Farm');
     expect(payload['mother_pig_count'], 12);
+    expect(payload['male_pig_count'], 3);
+    expect(payload['female_pig_count'], 15);
     expect(payload['password_confirmation'], 'password123');
   });
 

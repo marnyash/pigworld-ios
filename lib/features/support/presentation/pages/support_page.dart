@@ -7,18 +7,21 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_dimensions.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'support_chat_page.dart';
+import '../../../notifications/presentation/providers/notifications_provider.dart';
 
-class SupportPage extends ConsumerStatefulWidget {
+class SupportPage extends StatefulWidget {
   const SupportPage({super.key});
 
   @override
-  ConsumerState<SupportPage> createState() => _SupportPageState();
+  State<SupportPage> createState() => _SupportPageState();
 }
 
-class _SupportPageState extends ConsumerState<SupportPage> {
+class _SupportPageState extends State<SupportPage> {
   final subjectController = TextEditingController();
   final descriptionController = TextEditingController();
   String selectedCategory = 'General';
+  bool _submittingTicket = false;
+  _SupportSection _selectedSection = _SupportSection.liveChat;
 
   @override
   void dispose() {
@@ -27,7 +30,8 @@ class _SupportPageState extends ConsumerState<SupportPage> {
     super.dispose();
   }
 
-  Future<void> submitTicket() async {
+  Future<void> submitTicket(WidgetRef ref) async {
+    if (_submittingTicket) return;
     if (subjectController.text.trim().isEmpty ||
         descriptionController.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -38,263 +42,203 @@ class _SupportPageState extends ConsumerState<SupportPage> {
       );
       return;
     }
-    FocusScope.of(context).unfocus();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Your ticket has been submitted. We will respond shortly.',
+    if (ref.read(authProvider).valueOrNull?.selectedFarm == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select a farm before sending a request.'),
         ),
-        backgroundColor: AppColors.success,
-      ),
-    );
-    subjectController.clear();
-    descriptionController.clear();
-    setState(() => selectedCategory = 'General');
-  }
-
-  Future<void> _openLiveChat() async {
-    final farm = ref.read(authProvider).valueOrNull?.selectedFarm;
-    if (farm == null || !mounted) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => SupportChatPage(farmId: farm.id),
-      ),
-    );
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => _submittingTicket = true);
+    try {
+      final message = [
+        'Support request: ${subjectController.text.trim()}',
+        'Category: $selectedCategory',
+        '',
+        descriptionController.text.trim(),
+      ].join('\n');
+      await ref.read(notificationsProvider.notifier).sendMessage(message);
+      if (!mounted) return;
+      subjectController.clear();
+      descriptionController.clear();
+      setState(() => selectedCategory = 'General');
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Request sent. Replies will appear in Customer Care chat.',
+          ),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not send your support request. Please retry.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _submittingTicket = false);
+    }
   }
 
   Future<void> _openContact(Uri uri, String service) async {
-    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    if (!await canLaunchUrl(uri)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('This device cannot open $service.')),
+      );
+      return;
+    }
+
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+
     if (!mounted) return;
+    if (launched) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Could not open $service on this device.')),
     );
   }
 
-  Future<void> callVeterinary() =>
-      _openContact(Uri.parse('tel:+254705030550'), 'the phone app');
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Customer Support'),
-      leading: IconButton(
-        tooltip: 'Back to home',
-        icon: const Icon(Icons.arrow_back),
-        onPressed: () => context.go(AppRoutes.home),
-      ),
-      centerTitle: true,
-    ),
-    body: ListView(
-      padding: const EdgeInsets.fromLTRB(
-        AppDimensions.pagePadding,
-        AppDimensions.pagePadding,
-        AppDimensions.pagePadding,
-        32,
-      ),
-      children: [
-        // Support Header
-        _SupportHeader(),
-        const SizedBox(height: AppDimensions.spacingLarge),
-
-        // Quick Actions
-        Text('Get Help Quickly', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: AppDimensions.spacingMedium),
-        _QuickActionsSection(onOpenChat: _openLiveChat),
-        const SizedBox(height: AppDimensions.spacingLarge),
-
-        // Contact Options
-        Text('Contact Options', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: AppDimensions.spacingMedium),
-        _ContactOptionsSection(onOpenContact: _openContact),
-        const SizedBox(height: AppDimensions.spacingLarge),
-
-        // Emergency Veterinary Help
-        _EmergencyVeterinaryCard(onCall: callVeterinary),
-        const SizedBox(height: AppDimensions.spacingLarge),
-
-        // FAQ Section
-        Text(
-          'Frequently Asked Questions',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        const SizedBox(height: AppDimensions.spacingMedium),
-        _FAQSection(),
-        const SizedBox(height: AppDimensions.spacingLarge),
-
-        // Submit a Ticket
-        Text('Submit a Ticket', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: AppDimensions.spacingMedium),
-        _TicketSubmissionForm(
-          subjectController: subjectController,
-          descriptionController: descriptionController,
-          selectedCategory: selectedCategory,
-          onCategoryChanged: (value) {
-            setState(() => selectedCategory = value ?? 'General');
-          },
-          onSubmit: submitTicket,
-        ),
-        const SizedBox(height: AppDimensions.spacingLarge),
-
-        // User Guide
-        Text(
-          'User Guide & Tutorials',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        const SizedBox(height: AppDimensions.spacingMedium),
-        _UserGuideSection(),
-      ],
-    ),
+  Future<void> callVeterinary() => _openContact(
+    Uri.parse('tel:+254705030550'),
+    'the emergency veterinary line',
   );
-}
 
-// Support Header Widget
-class _SupportHeader extends StatelessWidget {
   @override
-  Widget build(BuildContext context) => Card(
-    color: AppColors.deepGreen,
-    child: Padding(
-      padding: const EdgeInsets.all(AppDimensions.spacingLarge),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundColor: AppColors.inverseText.withValues(alpha: 0.18),
-                child: const Icon(
-                  Icons.support_agent_outlined,
-                  color: AppColors.inverseText,
-                  size: 28,
-                ),
-              ),
-              const SizedBox(width: AppDimensions.spacingMedium),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'We\'re Here to Help',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        color: AppColors.inverseText,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: AppColors.success,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Online',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: AppColors.inverseMutedText),
-                        ),
-                      ],
-                    ),
-                  ],
+  Widget build(BuildContext context) {
+    return Consumer(
+      builder: (context, ref, child) {
+        final farmId = ref.read(authProvider).valueOrNull?.selectedFarm?.id;
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Customer Support'),
+            leading: IconButton(
+              tooltip: 'Back to home',
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => context.go(AppRoutes.home),
+            ),
+            actions: [
+              Builder(
+                builder: (context) => IconButton(
+                  tooltip: 'Support options',
+                  icon: const Icon(Icons.menu_rounded),
+                  onPressed: () => Scaffold.of(context).openEndDrawer(),
                 ),
               ),
             ],
+            centerTitle: true,
           ),
-          const SizedBox(height: AppDimensions.spacingMedium),
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppDimensions.spacingMedium,
-              vertical: AppDimensions.spacingSmall,
-            ),
-            decoration: BoxDecoration(
-              color: AppColors.inverseText.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppDimensions.radius),
-            ),
-            child: Text(
-              '⏱️ Average response time: 2-4 hours',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: AppColors.inverseText),
+          endDrawer: Drawer(
+            child: SafeArea(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                    child: Text(
+                      'Support options',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  for (final section in _SupportSection.values)
+                    ListTile(
+                      leading: Icon(section.icon),
+                      title: Text(section.label),
+                      selected: _selectedSection == section,
+                      onTap: () {
+                        setState(() => _selectedSection = section);
+                        Navigator.of(context).pop();
+                      },
+                    ),
+                ],
+              ),
             ),
           ),
-        ],
-      ),
-    ),
-  );
+          body: switch (_selectedSection) {
+            _SupportSection.liveChat =>
+              farmId == null
+                  ? const Center(
+                      child: Text('Select a farm to start live chat.'),
+                    )
+                  : SupportChatPage(farmId: farmId, showAppBar: false),
+            _SupportSection.contactOptions => ListView(
+              padding: const EdgeInsets.all(AppDimensions.pagePadding),
+              children: [
+                Text(
+                  'Contact Options',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: AppDimensions.spacingMedium),
+                _ContactOptionsSection(onOpenContact: _openContact),
+                const SizedBox(height: AppDimensions.spacingMedium),
+                _EmergencyVeterinaryCard(onCall: callVeterinary),
+              ],
+            ),
+            _SupportSection.faqAndGuides => ListView(
+              padding: const EdgeInsets.all(AppDimensions.pagePadding),
+              children: [
+                Text(
+                  'FAQ, User Guide & Tutorials',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: AppDimensions.spacingSmall),
+                Text(
+                  'Frequently Asked Questions',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: AppDimensions.spacingMedium),
+                _FAQSection(),
+                const SizedBox(height: AppDimensions.spacingMedium),
+                Text(
+                  'User Guide & Tutorials',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: AppDimensions.spacingMedium),
+                _UserGuideSection(),
+              ],
+            ),
+            _SupportSection.submitTicket => ListView(
+              padding: const EdgeInsets.all(AppDimensions.pagePadding),
+              children: [
+                Text(
+                  'Submit a Ticket',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: AppDimensions.spacingMedium),
+                _TicketSubmissionForm(
+                  subjectController: subjectController,
+                  descriptionController: descriptionController,
+                  selectedCategory: selectedCategory,
+                  submitting: _submittingTicket,
+                  onCategoryChanged: (value) {
+                    setState(() => selectedCategory = value ?? 'General');
+                  },
+                  onSubmit: () => submitTicket(ref),
+                ),
+              ],
+            ),
+          },
+        );
+      },
+    );
+  }
 }
 
-// Quick Actions Section
-class _QuickActionsSection extends StatelessWidget {
-  final VoidCallback onOpenChat;
+enum _SupportSection {
+  liveChat('Live chat', Icons.chat_bubble_outline),
+  contactOptions('Contact options', Icons.contact_support_outlined),
+  faqAndGuides('FAQ, User Guide & Tutorials', Icons.menu_book_outlined),
+  submitTicket('Submit a ticket', Icons.assignment_outlined);
 
-  const _QuickActionsSection({required this.onOpenChat});
+  const _SupportSection(this.label, this.icon);
 
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Expanded(
-        child: _ActionCard(
-          icon: Icons.chat_bubble_outline,
-          label: 'Live Chat',
-          onTap: onOpenChat,
-        ),
-      ),
-      const SizedBox(width: AppDimensions.spacingMedium),
-      Expanded(
-        child: _ActionCard(
-          icon: Icons.help_outline,
-          label: 'FAQ',
-          onTap: () {},
-        ),
-      ),
-      const SizedBox(width: AppDimensions.spacingMedium),
-      Expanded(
-        child: _ActionCard(
-          icon: Icons.video_library_outlined,
-          label: 'Tutorials',
-          onTap: () {},
-        ),
-      ),
-    ],
-  );
-}
-
-// Action Card Widget
-class _ActionCard extends StatelessWidget {
-  final IconData icon;
   final String label;
-  final VoidCallback onTap;
-
-  const _ActionCard({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) => Card(
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(AppDimensions.radius),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
-        child: Column(
-          children: [
-            Icon(icon, color: AppColors.primaryGreen, size: 28),
-            const SizedBox(height: 8),
-            Text(
-              label,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
+  final IconData icon;
 }
 
 // Contact Options Section
@@ -306,14 +250,6 @@ class _ContactOptionsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      _ContactOptionTile(
-        icon: Icons.phone_outlined,
-        title: 'Call Support',
-        subtitle: '+254705030550',
-        actionLabel: 'Call',
-        onTap: () =>
-            onOpenContact(Uri.parse('tel:+254705030550'), 'the phone app'),
-      ),
       _ContactOptionTile(
         icon: Icons.chat_outlined,
         title: 'WhatsApp',
@@ -545,6 +481,7 @@ class _TicketSubmissionForm extends StatelessWidget {
   final TextEditingController subjectController;
   final TextEditingController descriptionController;
   final String selectedCategory;
+  final bool submitting;
   final Function(String?) onCategoryChanged;
   final VoidCallback onSubmit;
 
@@ -552,6 +489,7 @@ class _TicketSubmissionForm extends StatelessWidget {
     required this.subjectController,
     required this.descriptionController,
     required this.selectedCategory,
+    required this.submitting,
     required this.onCategoryChanged,
     required this.onSubmit,
   });
@@ -612,22 +550,18 @@ class _TicketSubmissionForm extends StatelessWidget {
               border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: AppDimensions.spacingMedium),
-          Text('Attachment', style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: () =>
-                _showMessage(context, 'Photo attachment feature coming soon'),
-            icon: const Icon(Icons.attach_file),
-            label: const Text('Attach Photo'),
-          ),
           const SizedBox(height: AppDimensions.spacingLarge),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: onSubmit,
-              icon: const Icon(Icons.send_outlined),
-              label: const Text('Submit Ticket'),
+              onPressed: submitting ? null : onSubmit,
+              icon: submitting
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_outlined),
+              label: Text(submitting ? 'Sending…' : 'Send Support Request'),
             ),
           ),
         ],

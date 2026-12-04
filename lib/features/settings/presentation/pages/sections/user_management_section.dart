@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:proj/app/theme/app_colors.dart';
 import 'package:proj/app/theme/app_dimensions.dart';
+import 'package:proj/app/routes/app_routes.dart';
 import 'package:proj/features/settings/presentation/providers/farm_access_provider.dart';
+import 'package:proj/features/settings/domain/entities/farm_member.dart';
+import 'package:proj/features/auth/presentation/providers/auth_provider.dart';
+import 'package:proj/security/authorization/roles.dart';
 
 class UserManagementSection extends ConsumerWidget {
   const UserManagementSection({super.key});
@@ -10,6 +15,8 @@ class UserManagementSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final farmMembers = ref.watch(farmAccessProvider);
+    final isFarmOwner =
+        ref.watch(authProvider).valueOrNull?.user.role == UserRole.farmOwner;
 
     return farmMembers.when(
       data: (state) => ListView(
@@ -29,12 +36,9 @@ class UserManagementSection extends ConsumerWidget {
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       FilledButton.icon(
-                        onPressed: () {
-                          // TODO: Show add member dialog
-                          _showAddMemberDialog(context, ref);
-                        },
-                        icon: const Icon(Icons.add),
-                        label: const Text('Add'),
+                        onPressed: () => context.go(AppRoutes.farmManagement),
+                        icon: const Icon(Icons.groups_outlined),
+                        label: const Text('Manage team'),
                       ),
                     ],
                   ),
@@ -50,9 +54,39 @@ class UserManagementSection extends ConsumerWidget {
                         children: [
                           _MemberTile(
                             member: member,
+                            canRemove: isFarmOwner,
                             onTap: () {
-                              // TODO: Show member details
+                              showDialog<void>(
+                                context: context,
+                                builder: (context) => AlertDialog(
+                                  title: Text(member.name),
+                                  content: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text('Email: ${member.email}'),
+                                      Text('Role: ${member.role.value}'),
+                                      if (member.identityNumber.isNotEmpty)
+                                        Text(
+                                          'Identity number: ${member.identityNumber}',
+                                        ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        'Permissions: ${member.permissions.isEmpty ? 'Default role permissions' : member.permissions.map((permission) => permission.name).join(', ')}',
+                                      ),
+                                    ],
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(context),
+                                      child: const Text('Close'),
+                                    ),
+                                  ],
+                                ),
+                              );
                             },
+                            onRemove: () => _removeMember(context, ref, member),
                           ),
                           if (member != state.members.last) const Divider(),
                         ],
@@ -136,71 +170,62 @@ class UserManagementSection extends ConsumerWidget {
     );
   }
 
-  void _showAddMemberDialog(BuildContext context, WidgetRef ref) {
-    final emailController = TextEditingController();
-    final roleController = TextEditingController()..text = 'worker';
-
-    showDialog(
+  Future<void> _removeMember(
+    BuildContext context,
+    WidgetRef ref,
+    FarmMember member,
+  ) async {
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Add Farm Member'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: emailController,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(
-                labelText: 'Email Address',
-                prefixIcon: Icon(Icons.email),
-              ),
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              initialValue: 'worker',
-              decoration: const InputDecoration(
-                labelText: 'Role',
-                prefixIcon: Icon(Icons.security),
-              ),
-              items: const [
-                DropdownMenuItem(value: 'manager', child: Text('Manager')),
-                DropdownMenuItem(value: 'worker', child: Text('Worker')),
-                DropdownMenuItem(value: 'vet', child: Text('Veterinarian')),
-              ],
-              onChanged: (value) {
-                if (value != null) roleController.text = value;
-              },
-            ),
-          ],
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove farm member?'),
+        content: Text(
+          'Remove ${member.name} from this farm? They will lose access to its records.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () {
-              // TODO: Send invitation
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Invitation sent to ${emailController.text}'),
-                ),
-              );
-            },
-            child: const Text('Send Invitation'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Remove'),
           ),
         ],
       ),
     );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await ref.read(farmAccessProvider.notifier).removeMember(member.id);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${member.name} was removed from the farm.')),
+        );
+      }
+    } on Object catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not remove farm member: $error')),
+        );
+      }
+    }
   }
 }
 
-class _MemberTile extends StatelessWidget {
-  const _MemberTile({required this.member, required this.onTap});
+enum _MemberAction { viewPermissions, remove }
 
-  final dynamic member;
+class _MemberTile extends StatelessWidget {
+  const _MemberTile({
+    required this.member,
+    required this.onTap,
+    required this.onRemove,
+    required this.canRemove,
+  });
+
+  final FarmMember member;
   final VoidCallback onTap;
+  final VoidCallback onRemove;
+  final bool canRemove;
 
   @override
   Widget build(BuildContext context) => ListTile(
@@ -213,7 +238,7 @@ class _MemberTile extends StatelessWidget {
       ),
       child: Center(
         child: Text(
-          member.name[0].toUpperCase(),
+          member.name.isEmpty ? '?' : member.name[0].toUpperCase(),
           style: TextStyle(
             fontWeight: FontWeight.bold,
             color: AppColors.primaryGreen,
@@ -222,11 +247,26 @@ class _MemberTile extends StatelessWidget {
       ),
     ),
     title: Text(member.name),
-    subtitle: Text('${member.role.name} • ${member.email}'),
-    trailing: PopupMenuButton(
+    subtitle: Text('${member.role.value} • ${member.email}'),
+    trailing: PopupMenuButton<_MemberAction>(
+      onSelected: (action) {
+        switch (action) {
+          case _MemberAction.viewPermissions:
+            onTap();
+          case _MemberAction.remove:
+            onRemove();
+        }
+      },
       itemBuilder: (context) => [
-        const PopupMenuItem(child: Text('View Permissions')),
-        const PopupMenuItem(child: Text('Remove Member')),
+        const PopupMenuItem(
+          value: _MemberAction.viewPermissions,
+          child: Text('View Permissions'),
+        ),
+        if (canRemove)
+          const PopupMenuItem(
+            value: _MemberAction.remove,
+            child: Text('Remove Member'),
+          ),
       ],
     ),
     onTap: onTap,

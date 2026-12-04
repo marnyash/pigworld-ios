@@ -34,21 +34,48 @@ class AuthRepositoryImpl implements AuthRepository {
   }
 
   @override
-  Future<Session> verifyLoginOtp(String challengeId, String code) async {
-    final session = (await remote.verifyLoginOtp(challengeId, code)).toEntity();
+  Future<LoginChallenge> resendLoginOtp(String challengeId) async {
+    final response = await remote.resendLoginOtp(challengeId);
+    return LoginChallenge(
+      id: response.challengeId,
+      destination: response.destination,
+    );
+  }
+
+  @override
+  Future<Session> verifyLoginOtp(
+    String challengeId,
+    String code, {
+    String? preferredFarmName,
+  }) async {
+    final session = await _withPreferredFarm(
+      (await remote.verifyLoginOtp(challengeId, code)).toEntity(),
+      preferredFarmName: preferredFarmName,
+    );
     await local.saveSession(session);
     return session;
   }
 
   @override
-  Future<Session> loginWithGoogle(String idToken) async {
-    final session = (await remote.loginWithGoogle(idToken)).toEntity();
-    await local.saveSession(session);
-    return session;
+  Future<LoginChallenge> loginWithGoogle(String idToken) async {
+    final challenge = await remote.loginWithGoogle(idToken);
+    return LoginChallenge(
+      id: challenge.challengeId,
+      destination: challenge.destination,
+    );
   }
 
   @override
-  Future<Session> register({
+  Future<LoginChallenge> loginWithApple(String idToken) async {
+    final challenge = await remote.loginWithApple(idToken);
+    return LoginChallenge(
+      id: challenge.challengeId,
+      destination: challenge.destination,
+    );
+  }
+
+  @override
+  Future<LoginChallenge> register({
     required String name,
     required String email,
     required String phone,
@@ -57,6 +84,8 @@ class AuthRepositoryImpl implements AuthRepository {
     String? farmName,
     String? inviteCode,
     int motherPigCount = 0,
+    int malePigCount = 0,
+    int femalePigCount = 0,
     List<Map<String, dynamic>> pigletGroups = const [],
     int? pregnantPigCount,
   }) async {
@@ -70,13 +99,16 @@ class AuthRepositoryImpl implements AuthRepository {
         farmName: farmName,
         inviteCode: inviteCode,
         motherPigCount: motherPigCount,
+        malePigCount: malePigCount,
+        femalePigCount: femalePigCount,
         pigletGroups: pigletGroups,
         pregnantPigCount: pregnantPigCount,
       ),
     );
-    final session = response.toEntity();
-    await local.saveSession(session);
-    return session;
+    return LoginChallenge(
+      id: response.challengeId,
+      destination: response.destination,
+    );
   }
 
   @override
@@ -94,7 +126,10 @@ class AuthRepositoryImpl implements AuthRepository {
     final session = await local.readSession();
     if (session == null) return null;
     final response = await remote.refresh(session.refreshToken);
-    final refreshed = response.toEntity();
+    final refreshed = await _withPreferredFarm(
+      response.toEntity(),
+      preferredFarmId: session.selectedFarm?.id,
+    );
     await local.saveSession(refreshed);
     return refreshed;
   }
@@ -117,4 +152,54 @@ class AuthRepositoryImpl implements AuthRepository {
 
   @override
   Future<void> forgotPassword(String email) => remote.forgotPassword(email);
+
+  @override
+  Future<void> verifyPasswordResetCode({
+    required String email,
+    required String code,
+  }) => remote.verifyPasswordResetCode(email: email, code: code);
+
+  @override
+  Future<void> resetPassword({
+    required String token,
+    required String email,
+    required String password,
+  }) => remote.resetPassword(token: token, email: email, password: password);
+
+  Future<Session> _withPreferredFarm(
+    Session session, {
+    String? preferredFarmId,
+    String? preferredFarmName,
+  }) async {
+    final previous = await local.readSession();
+    final preferredId =
+        preferredFarmId ??
+        (preferredFarmName == null ? previous?.selectedFarm?.id : null);
+    Farm? selectedFarm;
+
+    for (final farm in session.farms) {
+      if (preferredId != null && farm.id == preferredId) {
+        selectedFarm = farm;
+        break;
+      }
+    }
+    if (selectedFarm == null && preferredFarmName != null) {
+      for (final farm in session.farms) {
+        if (farm.name.trim().toLowerCase() ==
+            preferredFarmName.trim().toLowerCase()) {
+          selectedFarm = farm;
+          break;
+        }
+      }
+    }
+    selectedFarm ??= session.farms.length == 1 ? session.farms.single : null;
+
+    return Session(
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      user: session.user,
+      farms: session.farms,
+      selectedFarm: selectedFarm,
+    );
+  }
 }

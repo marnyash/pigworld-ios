@@ -1,9 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
-import '../../../../app/routes/app_routes.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_dimensions.dart';
+import '../../../../shared/components/bottom_navigation.dart';
+import '../../../../shared/widgets/pig_world_icon.dart';
+import '../../../../security/authorization/roles.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../herd/domain/entities/animal.dart';
+import '../../../herd/presentation/pages/pig_profile_details_page.dart';
+import '../../../herd/presentation/providers/herd_provider.dart';
+import '../../domain/entities/health_record.dart';
 import '../providers/health_providers.dart';
 import '../widgets/health_overview_card.dart';
 import '../widgets/health_alerts_section.dart';
@@ -11,10 +17,12 @@ import '../widgets/vaccination_schedule_section.dart';
 import '../widgets/treatment_records_section.dart';
 import '../widgets/veterinary_visits_section.dart';
 import '../widgets/health_analytics_section.dart';
-import '../widgets/add_health_record_dialog.dart';
+import '../widgets/add_health_record_page.dart';
 
 class HealthPage extends ConsumerStatefulWidget {
-  const HealthPage({super.key});
+  const HealthPage({this.initialTypeFilter = 'all', super.key});
+
+  final String initialTypeFilter;
 
   @override
   ConsumerState<HealthPage> createState() => _HealthPageState();
@@ -23,12 +31,23 @@ class HealthPage extends ConsumerStatefulWidget {
 class _HealthPageState extends ConsumerState<HealthPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  String _typeFilter = 'all';
+  late String _typeFilter;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _typeFilter = widget.initialTypeFilter;
+    _tabController = TabController(
+      length: 3,
+      vsync: this,
+      initialIndex: widget.initialTypeFilter == 'all' ? 0 : 1,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(healthTypeFilterProvider.notifier).state =
+            widget.initialTypeFilter;
+      }
+    });
   }
 
   @override
@@ -38,44 +57,179 @@ class _HealthPageState extends ConsumerState<HealthPage>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Health Management'),
-      leading: IconButton(
-        tooltip: 'Back to home',
-        icon: const Icon(Icons.arrow_back),
-        onPressed: () => context.go(AppRoutes.home),
-      ),
-      centerTitle: true,
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(48),
-        child: TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(text: 'Overview'),
-            Tab(text: 'Records'),
-            Tab(text: 'Analytics'),
+  Widget build(BuildContext context) {
+    final role = ref.watch(authProvider).valueOrNull?.user.role;
+    final canManageRecords = const {
+      UserRole.farmOwner,
+      UserRole.farmManager,
+    }.contains(role);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            PigWorldIcon(switch (widget.initialTypeFilter) {
+              'medication' => 'syringe',
+              'deworming' => 'syringe',
+              'mortality' => 'sick-pig',
+              _ => 'health',
+            }, size: 24),
+            const SizedBox(width: 8),
+            Text(switch (widget.initialTypeFilter) {
+              'medication' => 'Medication Records',
+              'deworming' => 'Deworming Records',
+              'mortality' => 'Mortality Records',
+              _ => 'Health Management',
+            }),
           ],
         ),
+        leading: IconButton(
+          tooltip: 'Open menu',
+          icon: const Icon(Icons.menu_rounded),
+          onPressed: () => navigationScaffoldKey.currentState?.openDrawer(),
+        ),
+        centerTitle: true,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(48),
+          child: TabBar(
+            controller: _tabController,
+            tabs: const [
+              Tab(text: 'Overview'),
+              Tab(text: 'Records'),
+              Tab(text: 'Analytics'),
+            ],
+          ),
+        ),
       ),
-    ),
-    body: TabBarView(
-      controller: _tabController,
-      children: [
-        // Overview Tab
-        _buildOverviewTab(context, ref),
-        // Records Tab
-        _buildRecordsTab(context, ref),
-        // Analytics Tab
-        _buildAnalyticsTab(context, ref),
-      ],
-    ),
-    floatingActionButton: FloatingActionButton.extended(
-      onPressed: () => _showAddHealthRecordDialog(context),
-      icon: const Icon(Icons.add),
-      label: const Text('Add Record'),
-    ),
-  );
+      body: TabBarView(
+        controller: _tabController,
+        children: [
+          // Overview Tab
+          _buildOverviewTab(context, ref),
+          // Records Tab
+          _buildRecordsTab(context, ref, canManageRecords),
+          // Analytics Tab
+          _buildAnalyticsTab(context, ref),
+        ],
+      ),
+      floatingActionButton: canManageRecords
+          ? FloatingActionButton.extended(
+              onPressed: () => _openAddHealthRecordPage(context),
+              icon: const Icon(Icons.add),
+              label: const Text('Add Record'),
+            )
+          : null,
+    );
+  }
+
+  void _showPigInfo(BuildContext context, Animal animal) {
+    final records = ref.read(healthRecordsProvider).valueOrNull ?? const [];
+    final pigRecords = records.where((record) => record.pigId == animal.id).toList();
+    pigRecords.sort((a, b) => b.visitDate.compareTo(a.visitDate));
+
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PigProfileDetailsPage(
+          animal: animal,
+          sections: pigRecords.isEmpty
+              ? const []
+              : [
+                  PigProfileSection(
+                    title: 'Health History',
+                    details: [
+                      for (final record in pigRecords) ...[
+                        PigProfileValue(
+                          label: '${record.type} · ${record.status}',
+                          value: record.visitDate.toString().split(' ').first,
+                        ),
+                        if (record.diagnosis?.trim().isNotEmpty == true)
+                          PigProfileValue(
+                            label: 'Diagnosis',
+                            value: record.diagnosis!,
+                          ),
+                        if (record.medication?.trim().isNotEmpty == true)
+                          PigProfileValue(
+                            label: 'Medication',
+                            value: record.medication!,
+                          ),
+                      ],
+                    ],
+                  ),
+                ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPigInfoGrid(BuildContext context, WidgetRef ref) {
+    final herd = ref.watch(herdProvider);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppDimensions.pagePadding,
+        AppDimensions.spacingMedium,
+        AppDimensions.pagePadding,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Pigs', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: AppDimensions.spacingMedium),
+          herd.when(
+            data: (animals) {
+              if (animals.isEmpty) {
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppDimensions.spacingLarge),
+                    child: Text(
+                      'No pigs found in the herd',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ),
+                );
+              }
+
+              final rowCount = (animals.length / 2).ceil();
+              final gridHeight = rowCount * 166 + (rowCount - 1) * 10;
+              return SizedBox(
+                height: gridHeight.toDouble(),
+                child: GridView.builder(
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: animals.length,
+                  gridDelegate:
+                      const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 10,
+                        mainAxisExtent: 166,
+                      ),
+                  itemBuilder: (context, index) => _PigInfoCard(
+                    animal: animals[index],
+                    onTap: () => _showPigInfo(context, animals[index]),
+                  ),
+                ),
+              );
+            },
+            loading: () => const SizedBox(
+              height: 166,
+              child: Center(child: CircularProgressIndicator()),
+            ),
+            error: (error, _) => Card(
+              child: Padding(
+                padding: const EdgeInsets.all(AppDimensions.spacingLarge),
+                child: Text(
+                  'Could not load pigs: $error',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildOverviewTab(
     BuildContext context,
@@ -132,6 +286,7 @@ class _HealthPageState extends ConsumerState<HealthPage>
   Widget _buildRecordsTab(
     BuildContext context,
     WidgetRef ref,
+    bool canManageRecords,
   ) => RefreshIndicator(
     onRefresh: () => ref.refresh(healthRecordsProvider.future),
     child: Column(
@@ -148,7 +303,7 @@ class _HealthPageState extends ConsumerState<HealthPage>
                   ref.read(healthSearchProvider.notifier).state = value;
                 },
                 decoration: InputDecoration(
-                  hintText: 'Search by pig ID, RFID, or diagnosis...',
+                  hintText: 'Search by pig ID or diagnosis...',
                   prefixIcon: const Icon(Icons.search),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(AppDimensions.radius),
@@ -200,80 +355,144 @@ class _HealthPageState extends ConsumerState<HealthPage>
                             'deworming';
                       },
                     ),
+                    const SizedBox(width: 8),
+                    _FilterChip(
+                      label: 'Medication',
+                      isSelected: _typeFilter == 'medication',
+                      onSelected: () {
+                        setState(() => _typeFilter = 'medication');
+                        ref.read(healthTypeFilterProvider.notifier).state =
+                            'medication';
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _FilterChip(
+                      label: 'Mortality',
+                      isSelected: _typeFilter == 'mortality',
+                      onSelected: () {
+                        setState(() => _typeFilter = 'mortality');
+                        ref.read(healthTypeFilterProvider.notifier).state =
+                            'mortality';
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _FilterChip(
+                      label: 'Lifecycle',
+                      isSelected: _typeFilter == 'lifecycle',
+                      onSelected: () {
+                        setState(() => _typeFilter = 'lifecycle');
+                        ref.read(healthTypeFilterProvider.notifier).state =
+                            'lifecycle';
+                      },
+                    ),
                   ],
                 ),
               ),
             ],
           ),
         ),
-        // Filtered Records List
+        // Pigs and Health Records
         Expanded(
-          child: ref
-              .watch(filteredHealthRecordsProvider)
-              .when(
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _buildPigInfoGrid(context, ref)),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppDimensions.pagePadding,
+                    AppDimensions.spacingLarge,
+                    AppDimensions.pagePadding,
+                    AppDimensions.spacingMedium,
+                  ),
+                  child: Text(
+                    'Health Records',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+              ),
+              ref.watch(filteredHealthRecordsProvider).when(
                 data: (records) {
                   if (records.isEmpty) {
-                    return Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.health_and_safety_outlined,
-                            size: 64,
-                            color: AppColors.mutedText,
-                          ),
-                          const SizedBox(height: AppDimensions.spacingMedium),
-                          Text(
-                            'No health records found',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ],
+                    return SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.health_and_safety_outlined,
+                              size: 64,
+                              color: AppColors.mutedText,
+                            ),
+                            const SizedBox(height: AppDimensions.spacingMedium),
+                            Text(
+                              'No health records found',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   }
-                  return ListView.builder(
+                  return SliverPadding(
                     padding: const EdgeInsets.fromLTRB(
                       AppDimensions.pagePadding,
                       0,
                       AppDimensions.pagePadding,
                       100,
                     ),
-                    itemCount: records.length,
-                    itemBuilder: (context, index) => _HealthRecordCard(
-                      record: records[index],
-                      onDelete: () {
-                        ref
-                            .read(healthRecordsProvider.notifier)
-                            .deleteRecord(records[index].id);
-                      },
+                    sliver: SliverList.separated(
+                      itemCount: records.length,
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: AppDimensions.spacingMedium),
+                      itemBuilder: (context, index) => _HealthRecordCard(
+                        record: records[index],
+                        onEdit: canManageRecords
+                            ? () => _openEditHealthRecordPage(
+                                context,
+                                records[index],
+                              )
+                            : null,
+                        onDelete: canManageRecords
+                            ? () => _deleteHealthRecord(context, records[index])
+                            : null,
+                      ),
                     ),
                   );
                 },
-                loading: () => const Center(child: CircularProgressIndicator()),
-                error: (error, stackTrace) => Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.error_outline,
-                        size: 64,
-                        color: AppColors.danger,
-                      ),
-                      const SizedBox(height: AppDimensions.spacingMedium),
-                      Text(
-                        'Failed to load records',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: AppDimensions.spacingSmall),
-                      Text(
-                        error.toString(),
-                        style: Theme.of(context).textTheme.bodySmall,
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
+                loading: () => const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+                error: (error, stackTrace) => SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          size: 64,
+                          color: AppColors.danger,
+                        ),
+                        const SizedBox(height: AppDimensions.spacingMedium),
+                        Text(
+                          'Failed to load records',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: AppDimensions.spacingSmall),
+                        Text(
+                          error.toString(),
+                          style: Theme.of(context).textTheme.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
+            ],
+          ),
         ),
       ],
     ),
@@ -301,24 +520,35 @@ class _HealthPageState extends ConsumerState<HealthPage>
                 label: 'Healthy Pigs',
                 value: stats['healthy']?.toString() ?? '0',
                 icon: Icons.favorite,
+                assetName: 'health',
                 color: AppColors.success,
               ),
               HealthOverviewCard(
                 label: 'Sick Pigs',
                 value: stats['sick']?.toString() ?? '0',
                 icon: Icons.local_hospital,
+                assetName: 'sick-pig',
                 color: AppColors.warning,
+              ),
+              HealthOverviewCard(
+                label: 'Vaccinated',
+                value: stats['vaccinated']?.toString() ?? '0',
+                icon: Icons.vaccines,
+                assetName: 'syringe1',
+                color: AppColors.info,
               ),
               HealthOverviewCard(
                 label: 'Vaccinations Due',
                 value: stats['vaccinations_due']?.toString() ?? '0',
-                icon: Icons.vaccines,
-                color: AppColors.info,
+                icon: Icons.notifications_active,
+                assetName: 'Task-Due',
+                color: AppColors.aqua,
               ),
               HealthOverviewCard(
                 label: 'Under Treatment',
                 value: stats['under_treatment']?.toString() ?? '0',
                 icon: Icons.medical_services_outlined,
+                assetName: 'under-treatment',
                 color: AppColors.violet,
               ),
             ],
@@ -349,20 +579,186 @@ class _HealthPageState extends ConsumerState<HealthPage>
         );
   }
 
-  void _showAddHealthRecordDialog(BuildContext context) {
-    showDialog(
+  Future<void> _openAddHealthRecordPage(BuildContext context) =>
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (context) => AddHealthRecordPage(
+            initialType: widget.initialTypeFilter == 'medication'
+                ? 'treatment'
+                : widget.initialTypeFilter == 'all'
+                ? 'treatment'
+                : widget.initialTypeFilter,
+            onSubmit: (data) =>
+                ref.read(healthRecordsProvider.notifier).addRecord(data),
+          ),
+        ),
+      );
+
+  Future<void> _openEditHealthRecordPage(
+    BuildContext context,
+    HealthRecord record,
+  ) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (context) => AddHealthRecordPage(
+        initialType: record.type,
+        initialRecord: record,
+        onSubmit: (data) => ref
+            .read(healthRecordsProvider.notifier)
+            .updateRecord(record.id, data),
+      ),
+    ),
+  );
+
+  Future<void> _deleteHealthRecord(
+    BuildContext context,
+    HealthRecord record,
+  ) async {
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AddHealthRecordDialog(
-        onSubmit: (data) {
-          ref.read(healthRecordsProvider.notifier).addRecord(data);
-          Navigator.pop(context);
-        },
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete health record?'),
+        content: Text('Remove the record for pig ${record.pigId}?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref.read(healthRecordsProvider.notifier).deleteRecord(record.id);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not delete the health record.')),
+        );
+      }
+    }
+  }
+}
+
+// Filter Chip Widget
+class _PigInfoCard extends StatelessWidget {
+  const _PigInfoCard({required this.animal, required this.onTap});
+
+  final Animal animal;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = animal.name?.trim().isNotEmpty == true
+        ? animal.name!.trim()
+        : animal.tag;
+    final status = animal.status.trim().isEmpty ? 'active' : animal.status;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: AppColors.pigPink,
+                  child: Icon(
+                    Icons.pets_outlined,
+                    size: 20,
+                    color: AppColors.deepGreen,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      Text(
+                        animal.tag,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '${animal.type.isEmpty ? 'Pig' : animal.type} · ${animal.sex.isEmpty ? 'unknown' : animal.sex}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (animal.weightKg != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                '${animal.weightKg} kg',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            const Spacer(),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                _PigStatusChip(
+                  label: status == 'active' ? 'Healthy' : status,
+                  isHealthy: status == 'active',
+                ),
+                if (animal.isPregnant)
+                  const _PigStatusChip(label: 'Pregnant', isHealthy: true),
+              ],
+            ),
+          ],
+          ),
+        ),
       ),
     );
   }
 }
 
-// Filter Chip Widget
+class _PigStatusChip extends StatelessWidget {
+  const _PigStatusChip({required this.label, required this.isHealthy});
+
+  final String label;
+  final bool isHealthy;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: isHealthy
+          ? AppColors.successContainer
+          : AppColors.warningContainer,
+      borderRadius: BorderRadius.circular(AppDimensions.radius),
+    ),
+    child: Text(
+      label,
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+        color: isHealthy ? AppColors.success : AppColors.warning,
+      ),
+    ),
+  );
+}
+
 class _FilterChip extends StatelessWidget {
   final String label;
   final bool isSelected;
@@ -388,10 +784,15 @@ class _FilterChip extends StatelessWidget {
 
 // Health Record Card Widget
 class _HealthRecordCard extends StatelessWidget {
-  final dynamic record;
-  final VoidCallback onDelete;
+  final HealthRecord record;
+  final VoidCallback? onEdit;
+  final Future<void> Function()? onDelete;
 
-  const _HealthRecordCard({required this.record, required this.onDelete});
+  const _HealthRecordCard({
+    required this.record,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) => Card(
@@ -410,7 +811,6 @@ class _HealthRecordCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: 4),
-          Text('RFID: ${record.rfid}'),
           if (record.diagnosis != null) Text('Diagnosis: ${record.diagnosis}'),
           Text(
             'Date: ${record.visitDate.toString().split(' ')[0]}',
@@ -419,18 +819,24 @@ class _HealthRecordCard extends StatelessWidget {
         ],
       ),
       isThreeLine: true,
-      trailing: PopupMenuButton(
-        itemBuilder: (context) => [
-          PopupMenuItem(child: const Text('Edit'), onTap: () {}),
-          PopupMenuItem(
-            onTap: onDelete,
-            child: const Text(
-              'Delete',
-              style: TextStyle(color: AppColors.danger),
+      trailing: onEdit == null && onDelete == null
+          ? null
+          : PopupMenuButton(
+              itemBuilder: (context) => [
+                if (onEdit != null)
+                  PopupMenuItem(onTap: onEdit, child: const Text('Edit')),
+                if (onDelete != null)
+                  PopupMenuItem(
+                    onTap: () {
+                      onDelete?.call();
+                    },
+                    child: const Text(
+                      'Delete',
+                      style: TextStyle(color: AppColors.danger),
+                    ),
+                  ),
+              ],
             ),
-          ),
-        ],
-      ),
     ),
   );
 

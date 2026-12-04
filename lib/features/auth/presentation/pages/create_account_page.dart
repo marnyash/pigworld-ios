@@ -3,9 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../app/routes/app_routes.dart';
 import '../../../../security/authorization/roles.dart';
-import '../providers/auth_provider.dart';
+import '../../../../shared/widgets/pig_world_icon.dart';
 import '../providers/auth_providers.dart';
-import '../widgets/server_settings_dialog.dart';
 import '../../../onboarding/presentation/providers/onboarding_provider.dart';
 
 class CreateAccountPage extends ConsumerStatefulWidget {
@@ -41,8 +40,11 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
   final _password = TextEditingController();
   final _farmName = TextEditingController();
   final _inviteCode = TextEditingController();
+  final _malePigCount = TextEditingController(text: '0');
+  final _femalePigCount = TextEditingController();
   UserRole _role = UserRole.farmOwner;
   bool _submitting = false;
+  bool _herdCountsInitialized = false;
   String? _error;
 
   @override
@@ -51,6 +53,10 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
     final selectedRoles = ref.read(onboardingProvider).roles;
     if (selectedRoles.isNotEmpty) {
       _role = selectedRoles.first;
+    }
+    if (!_herdCountsInitialized) {
+      _femalePigCount.text = '${ref.read(onboardingProvider).motherPigCount}';
+      _herdCountsInitialized = true;
     }
   }
 
@@ -62,6 +68,8 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
     _password.dispose();
     _farmName.dispose();
     _inviteCode.dispose();
+    _malePigCount.dispose();
+    _femalePigCount.dispose();
     super.dispose();
   }
 
@@ -74,7 +82,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
       _error = null;
     });
     try {
-      final session = await ref.read(registerUseCaseProvider)(
+      final challenge = await ref.read(registerUseCaseProvider)(
         name: _name.text.trim(),
         email: _email.text.trim(),
         phone: _phone.text.trim(),
@@ -83,6 +91,8 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
         farmName: _role == UserRole.farmOwner ? _farmName.text.trim() : null,
         inviteCode: _needsInviteCode ? _inviteCode.text.trim() : null,
         motherPigCount: ref.read(onboardingProvider).motherPigCount,
+        malePigCount: int.parse(_malePigCount.text.trim()),
+        femalePigCount: int.parse(_femalePigCount.text.trim()),
         pigletGroups: ref
             .read(onboardingProvider)
             .pigletGroups
@@ -90,17 +100,26 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
             .toList(),
         pregnantPigCount: ref.read(onboardingProvider).pregnantPigCount,
       );
-      await ref.read(authServiceProvider).setRememberMe(true);
-      await ref.read(sessionManagerProvider).markActive();
-      await ref.read(onboardingStorageProvider).markCompleted();
-      ref.read(authProvider.notifier).setSession(session);
       if (mounted) {
         context.go(
-          _role == UserRole.farmOwner ? AppRoutes.subscription : AppRoutes.home,
+          Uri(
+            path: AppRoutes.otpVerification,
+            queryParameters: {
+              'challengeId': challenge.id,
+              'destination': challenge.destination,
+              'rememberMe': 'true',
+              'nextRoute': _role == UserRole.farmOwner
+                  ? AppRoutes.subscription
+                  : AppRoutes.home,
+              'registration': 'true',
+              if (_role == UserRole.farmOwner)
+                'farmName': _farmName.text.trim(),
+            },
+          ).toString(),
         );
       }
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -108,16 +127,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Create account'),
-      actions: [
-        IconButton(
-          tooltip: 'Server address',
-          icon: const Icon(Icons.settings_ethernet),
-          onPressed: () => showServerSettingsDialog(context, ref),
-        ),
-      ],
-    ),
+    appBar: AppBar(title: const Text('Create account')),
     body: SafeArea(
       child: Form(
         key: _formKey,
@@ -135,7 +145,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
               initialValue: _role,
               decoration: const InputDecoration(
                 labelText: 'Account type',
-                prefixIcon: Icon(Icons.badge_outlined),
+                prefixIcon: PigWorldIcon('team', size: 18),
               ),
               items: [
                 for (final entry in _roles)
@@ -164,7 +174,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
               keyboardType: TextInputType.phone,
               decoration: const InputDecoration(
                 labelText: 'Phone number',
-                prefixIcon: Icon(Icons.phone_outlined),
+                prefixIcon: PigWorldIcon('phone', size: 18),
               ),
               validator: (value) => (value == null || value.trim().length < 8)
                   ? 'Enter a valid phone number.'
@@ -175,7 +185,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
               controller: _name,
               decoration: const InputDecoration(
                 labelText: 'Full name',
-                prefixIcon: Icon(Icons.person_outline),
+                prefixIcon: PigWorldIcon('profile', size: 18),
               ),
               validator: (value) => (value == null || value.trim().isEmpty)
                   ? 'Enter your full name.'
@@ -187,7 +197,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
               keyboardType: TextInputType.emailAddress,
               decoration: const InputDecoration(
                 labelText: 'Email',
-                prefixIcon: Icon(Icons.contact_mail_outlined),
+                prefixIcon: PigWorldIcon('email', size: 18),
               ),
               validator: (value) => (value == null || !value.contains('@'))
                   ? 'Enter a valid email.'
@@ -199,7 +209,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
               obscureText: true,
               decoration: const InputDecoration(
                 labelText: 'Password',
-                prefixIcon: Icon(Icons.lock_outline),
+                prefixIcon: PigWorldIcon('lock', size: 18),
               ),
               validator: (value) => (value == null || value.length < 8)
                   ? 'Use at least 8 characters.'
@@ -207,15 +217,40 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
             ),
             const SizedBox(height: 16),
             if (_role == UserRole.farmOwner)
-              TextFormField(
-                controller: _farmName,
-                decoration: const InputDecoration(
-                  labelText: 'Farm name',
-                  prefixIcon: Icon(Icons.business_outlined),
-                ),
-                validator: (value) => (value == null || value.trim().isEmpty)
-                    ? 'Name your farm.'
-                    : null,
+              Column(
+                children: [
+                  TextFormField(
+                    controller: _farmName,
+                    decoration: const InputDecoration(
+                      labelText: 'Farm name',
+                      prefixIcon: PigWorldIcon('farm', size: 18),
+                    ),
+                    validator: (value) =>
+                        (value == null || value.trim().isEmpty)
+                        ? 'Name your farm.'
+                        : null,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _femalePigCount,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Female pigs (sows/gilts)',
+                      prefixIcon: Icon(Icons.female),
+                    ),
+                    validator: _validatePigCount,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _malePigCount,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Male pigs (boars)',
+                      prefixIcon: Icon(Icons.male),
+                    ),
+                    validator: _validatePigCount,
+                  ),
+                ],
               )
             else
               TextFormField(
@@ -223,7 +258,7 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
                 textCapitalization: TextCapitalization.characters,
                 decoration: const InputDecoration(
                   labelText: 'Owner invite code',
-                  prefixIcon: Icon(Icons.link),
+                  prefixIcon: PigWorldIcon('farmmembers', size: 18),
                   helperText:
                       'Optional. You can request a farm after creating your account.',
                 ),
@@ -258,4 +293,10 @@ class _CreateAccountPageState extends ConsumerState<CreateAccountPage> {
       ),
     ),
   );
+
+  String? _validatePigCount(String? value) {
+    final count = int.tryParse(value?.trim() ?? '');
+    if (count == null || count < 0) return 'Enter a whole number (0 or more).';
+    return null;
+  }
 }

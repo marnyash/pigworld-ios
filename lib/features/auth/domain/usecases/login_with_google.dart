@@ -1,4 +1,4 @@
-import '../entities/session.dart';
+import '../entities/login_challenge.dart';
 import '../repositories/auth_repository.dart';
 
 class LoginWithGoogle {
@@ -6,5 +6,6 @@ class LoginWithGoogle {
 
   final AuthRepository repository;
 
-  Future<Session> call(String idToken) => repository.loginWithGoogle(idToken);
+  Future<LoginChallenge> call(String idToken) =>
+      repository.loginWithGoogle(idToken);
 }

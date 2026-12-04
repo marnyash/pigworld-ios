@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../app/theme/app_colors.dart';
+import '../../../../shared/components/bottom_navigation.dart';
+import '../../../../shared/widgets/pig_world_icon.dart';
 import '../../../../app/theme/app_dimensions.dart';
 import '../../domain/entities/growth_record.dart';
 import '../providers/growth_providers.dart';
@@ -10,6 +12,9 @@ import '../widgets/weight_records_section.dart';
 import '../widgets/growth_charts_section.dart';
 import '../widgets/growth_performance_section.dart';
 import '../widgets/measurement_history_section.dart';
+import '../../../herd/domain/entities/animal.dart';
+import '../../../herd/presentation/pages/pig_profile_details_page.dart';
+import '../../../herd/presentation/providers/herd_provider.dart';
 
 class GrowthPage extends ConsumerStatefulWidget {
   const GrowthPage({super.key});
@@ -38,7 +43,19 @@ class _GrowthPageState extends ConsumerState<GrowthPage>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Growth Tracking'),
+        title: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            PigWorldIcon('Growth', size: 24),
+            SizedBox(width: 8),
+            Text('Growth Tracking'),
+          ],
+        ),
+        leading: IconButton(
+          tooltip: 'Open menu',
+          icon: const Icon(Icons.menu_rounded),
+          onPressed: () => navigationScaffoldKey.currentState?.openDrawer(),
+        ),
         backgroundColor: AppColors.primaryGreen,
         foregroundColor: AppColors.inverseText,
         elevation: 0,
@@ -148,70 +165,174 @@ class _GrowthPageState extends ConsumerState<GrowthPage>
         );
   }
 
+  Widget _buildPigInfoGrid() {
+    final herd = ref.watch(herdProvider);
+
+    return herd.when(
+      data: (animals) {
+        if (animals.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(horizontal: AppDimensions.spacingMedium),
+            child: Text('No pigs found in the herd'),
+          );
+        }
+
+        final rowCount = (animals.length / 2).ceil();
+        final gridHeight = rowCount * 150 + (rowCount - 1) * 10;
+        return SizedBox(
+          height: gridHeight.toDouble(),
+          child: GridView.builder(
+            padding: const EdgeInsets.symmetric(horizontal: AppDimensions.spacingMedium),
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: animals.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10,
+              mainAxisExtent: 150,
+            ),
+            itemBuilder: (context, index) => _GrowthPigInfoCard(
+              animal: animals[index],
+              onTap: () => _showPigDetails(animals[index]),
+            ),
+          ),
+        );
+      },
+      loading: () => const SizedBox(
+        height: 150,
+        child: Center(child: CircularProgressIndicator()),
+      ),
+      error: (error, _) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppDimensions.spacingMedium),
+        child: Text('Could not load pigs: $error'),
+      ),
+    );
+  }
+
+  void _showPigDetails(Animal animal) {
+    final records = ref.read(growthRecordsProvider).valueOrNull ?? const [];
+    final pigRecords = records.where((record) => record.animalId == animal.id).toList();
+    pigRecords.sort((a, b) => a.measurementDate.compareTo(b.measurementDate));
+    final latest = pigRecords.isEmpty ? null : pigRecords.last;
+
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PigProfileDetailsPage(
+          animal: animal,
+          showGrowthChart: true,
+          growthPoints: [
+            for (final record in pigRecords)
+              PigGrowthPoint(
+                date: record.measurementDate,
+                weightKg: record.currentWeight,
+              ),
+          ],
+          sections: latest == null
+              ? const []
+              : [
+                  PigProfileSection(
+                    title: 'Latest Growth Record',
+                    details: [
+                      PigProfileValue(
+                        label: 'Weight',
+                        value: '${latest.currentWeight} kg',
+                      ),
+                      if (latest.weightGain != null)
+                        PigProfileValue(
+                          label: 'Weight gain',
+                          value: '${latest.weightGain} kg',
+                        ),
+                      PigProfileValue(
+                        label: 'Measured',
+                        value: latest.measurementDate.toString().split(' ').first,
+                      ),
+                    ],
+                  ),
+                ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildRecordsTab() {
     return RefreshIndicator(
       onRefresh: () async {
         ref.invalidate(growthRecordsProvider);
       },
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(AppDimensions.spacingMedium),
-            child: TextField(
-              onChanged: (value) {
-                ref.read(growthSearchProvider.notifier).state = value;
-              },
-              decoration: InputDecoration(
-                hintText: 'Search by Pig ID or RFID',
-                prefixIcon: const Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(AppDimensions.radius),
+      child: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(AppDimensions.spacingMedium),
+              child: TextField(
+                onChanged: (value) {
+                  ref.read(growthSearchProvider.notifier).state = value;
+                },
+                decoration: InputDecoration(
+                  hintText: 'Search by Pig ID',
+                  prefixIcon: const Icon(Icons.search),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppDimensions.radius),
+                  ),
                 ),
               ),
             ),
           ),
-          Expanded(
-            child: ref
-                .watch(filteredGrowthRecordsProvider)
-                .when(
-                  data: (records) {
-                    if (records.isEmpty) {
-                      return Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.scale,
-                              size: 64,
-                              color: AppColors.outline,
-                            ),
-                            const SizedBox(height: AppDimensions.spacingMedium),
-                            Text(
-                              'No weight records',
-                              style: TextStyle(
-                                fontSize: 16,
-                                color: AppColors.mutedText,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }
-                    return ListView.builder(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppDimensions.spacingMedium,
-                      ),
-                      itemCount: records.length,
-                      itemBuilder: (context, index) {
-                        final record = records[index];
-                        return _GrowthRecordCard(record: record);
-                      },
-                    );
-                  },
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (e, st) => Center(child: Text('Error: $e')),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: AppDimensions.spacingMedium),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: AppDimensions.spacingMedium),
+                    child: Text('Pigs', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                  const SizedBox(height: AppDimensions.spacingSmall),
+                  _buildPigInfoGrid(),
+                  const SizedBox(height: AppDimensions.spacingLarge),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: AppDimensions.spacingMedium),
+                    child: Text('Weight Records', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          ref.watch(filteredGrowthRecordsProvider).when(
+            data: (records) {
+              if (records.isEmpty) {
+                return SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.scale, size: 64, color: AppColors.outline),
+                        const SizedBox(height: AppDimensions.spacingMedium),
+                        Text('No weight records', style: TextStyle(fontSize: 16, color: AppColors.mutedText)),
+                      ],
+                    ),
+                  ),
+                );
+              }
+              return SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: AppDimensions.spacingMedium),
+                sliver: SliverList.separated(
+                  itemCount: records.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: AppDimensions.spacingMedium),
+                  itemBuilder: (context, index) => _GrowthRecordCard(record: records[index]),
                 ),
+              );
+            },
+            loading: () => const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: CircularProgressIndicator()),
+            ),
+            error: (error, _) => SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: Text('Error: $error')),
+            ),
           ),
         ],
       ),
@@ -283,6 +404,104 @@ class _GrowthPageState extends ConsumerState<GrowthPage>
   }
 }
 
+class _GrowthPigInfoCard extends StatelessWidget {
+  const _GrowthPigInfoCard({required this.animal, required this.onTap});
+
+  final Animal animal;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = animal.name?.trim().isNotEmpty == true
+        ? animal.name!.trim()
+        : animal.tag;
+    final status = animal.status.trim().isEmpty ? 'active' : animal.status;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: AppColors.pigPink,
+                    child: const Icon(Icons.pets_outlined, size: 18),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        Text(
+                          animal.tag,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${animal.type.isEmpty ? 'Pig' : animal.type} · ${animal.sex.isEmpty ? 'unknown' : animal.sex}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (animal.weightKg != null)
+                Text('${animal.weightKg} kg', style: Theme.of(context).textTheme.bodySmall),
+              const Spacer(),
+              Wrap(
+                spacing: 6,
+                children: [
+                  _GrowthStatusChip(
+                    label: status == 'active' ? 'Healthy' : status,
+                    isHealthy: status == 'active',
+                  ),
+                  if (animal.isPregnant)
+                    const _GrowthStatusChip(label: 'Pregnant', isHealthy: true),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GrowthStatusChip extends StatelessWidget {
+  const _GrowthStatusChip({required this.label, required this.isHealthy});
+
+  final String label;
+  final bool isHealthy;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: isHealthy ? AppColors.successContainer : AppColors.warningContainer,
+      borderRadius: BorderRadius.circular(AppDimensions.radius),
+    ),
+    child: Text(label, style: Theme.of(context).textTheme.labelSmall),
+  );
+}
+
 class _GrowthRecordCard extends StatelessWidget {
   final GrowthRecord record;
 
@@ -313,14 +532,6 @@ class _GrowthRecordCard extends StatelessWidget {
                           fontSize: 16,
                         ),
                       ),
-                      if (record.rfid != null)
-                        Text(
-                          'RFID: ${record.rfid}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppColors.mutedText,
-                          ),
-                        ),
                     ],
                   ),
                 ),

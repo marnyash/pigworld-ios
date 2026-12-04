@@ -1,5 +1,14 @@
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:proj/features/onboarding/presentation/providers/onboarding_provider.dart';
+import 'package:proj/features/auth/presentation/providers/auth_providers.dart';
+import 'package:proj/features/feed/data/feed_api.dart';
+import 'package:proj/features/settings/data/settings_api.dart';
+import 'package:proj/security/authentication/biometric_auth.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../feed/data/feed_reminder_service.dart';
+import '../../../feed/data/feed_schedule_local_data_source.dart';
 import '../../data/settings_local_data_source.dart';
 import '../../domain/entities/backup_settings.dart';
 import '../../domain/entities/device_settings.dart';
@@ -21,10 +30,13 @@ class UserPreferencesNotifier extends AsyncNotifier<UserPreferences> {
   }
 
   Future<void> updateLanguage(String language) async {
+    if (language != 'en' && language != 'sw') {
+      throw ArgumentError.value(language, 'language', 'Unsupported language');
+    }
     final current = await future;
     final updated = current.copyWith(language: language);
     await ref.watch(settingsLocalDataSourceProvider).savePreferences(updated);
-    ref.invalidateSelf();
+    state = AsyncData(updated);
   }
 
   Future<void> updateTheme(bool isDarkMode) async {
@@ -64,14 +76,80 @@ class UserPreferencesNotifier extends AsyncNotifier<UserPreferences> {
     notifications[notificationType] = enabled;
     final updated = current.copyWith(notifications: notifications);
     await ref.watch(settingsLocalDataSourceProvider).savePreferences(updated);
-    ref.invalidateSelf();
+    state = AsyncData(updated);
+    if (notificationType == 'feeding') await _syncFeedReminders(updated);
+  }
+
+  Future<void> updateNotificationChannel(String channel, bool enabled) async {
+    const supportedChannels = {'push', 'sms', 'email'};
+    if (!supportedChannels.contains(channel)) {
+      throw ArgumentError.value(channel, 'channel', 'Unsupported channel');
+    }
+    final current = await future;
+    final channels = {...current.notificationChannels, channel: enabled};
+    final updated = current.copyWith(notificationChannels: channels);
+    await ref.watch(settingsLocalDataSourceProvider).savePreferences(updated);
+    state = AsyncData(updated);
+    if (channel == 'push') await _syncFeedReminders(updated);
   }
 
   Future<void> updateNotificationSound(String sound) async {
+    if (!FeedReminderService.supportedSounds.contains(sound)) {
+      throw ArgumentError.value(
+        sound,
+        'sound',
+        'Unsupported notification sound',
+      );
+    }
     final current = await future;
     final updated = current.copyWith(notificationSound: sound);
     await ref.watch(settingsLocalDataSourceProvider).savePreferences(updated);
-    ref.invalidateSelf();
+    state = AsyncData(updated);
+    await _syncFeedReminders(updated);
+  }
+
+  Future<void> _syncFeedReminders(UserPreferences preferences) async {
+    final session = ref.read(authProvider).valueOrNull;
+    final farm = session?.selectedFarm;
+    final user = session?.user;
+    if (farm == null || user == null) return;
+    final entries = await FeedScheduleLocalDataSource().read(
+      userId: user.id,
+      farmId: farm.id,
+    );
+    final enabled = preferences.notifications['feeding'] ?? true;
+    Object? localError;
+    StackTrace? localStackTrace;
+    try {
+      await FeedReminderService().sync(
+        entries,
+        sound: preferences.notificationSound,
+        enabled: enabled,
+      );
+    } catch (error, stackTrace) {
+      localError = error;
+      localStackTrace = stackTrace;
+    }
+
+    Object? pushError;
+    StackTrace? pushStackTrace;
+    try {
+      final timezone = await FlutterTimezone.getLocalTimezone();
+      await FeedApi(ref.read(dioProvider)).syncReminders(
+        farmId: farm.id,
+        entries: entries,
+        enabled: enabled && (preferences.notificationChannels['push'] ?? true),
+        timezone: timezone.identifier,
+      );
+    } catch (error, stackTrace) {
+      pushError = error;
+      pushStackTrace = stackTrace;
+    }
+    if (localError != null) {
+      Error.throwWithStackTrace(localError, localStackTrace!);
+    }
+    if (pushError != null)
+      Error.throwWithStackTrace(pushError, pushStackTrace!);
   }
 }
 
@@ -79,6 +157,11 @@ final userPreferencesProvider =
     AsyncNotifierProvider<UserPreferencesNotifier, UserPreferences>(
       UserPreferencesNotifier.new,
     );
+
+final farmNameChangeRequestsProvider = FutureProvider.autoDispose
+    .family<List<Map<String, dynamic>>, String>((ref, farmId) {
+      return SettingsApi(ref.watch(dioProvider)).farmNameChangeRequests(farmId);
+    });
 
 // Security Settings Provider
 class SecuritySettingsNotifier extends AsyncNotifier<SecuritySettings> {
@@ -98,6 +181,11 @@ class SecuritySettingsNotifier extends AsyncNotifier<SecuritySettings> {
   }
 
   Future<void> updateBiometric(bool enabled) async {
+    if (enabled && !await BiometricAuth().supportsFingerprint()) {
+      throw StateError(
+        'Fingerprint authentication is not available on this device.',
+      );
+    }
     final current = await future;
     final updated = current.copyWith(hasBiometricEnabled: enabled);
     await ref
@@ -154,6 +242,15 @@ class BackupSettingsNotifier extends AsyncNotifier<BackupSettings> {
         .watch(settingsLocalDataSourceProvider)
         .saveBackupSettings(updated);
     ref.invalidateSelf();
+  }
+
+  Future<void> recordBackup(DateTime date) async {
+    final current = await future;
+    final updated = current.copyWith(lastBackupDate: date);
+    await ref
+        .watch(settingsLocalDataSourceProvider)
+        .saveBackupSettings(updated);
+    state = AsyncData(updated);
   }
 }
 
@@ -214,6 +311,13 @@ class PaymentSettingsNotifier extends AsyncNotifier<PaymentSettings> {
         .savePaymentSettings(updated);
     ref.invalidateSelf();
   }
+
+  Future<void> save(PaymentSettings updated) async {
+    await ref
+        .watch(settingsLocalDataSourceProvider)
+        .savePaymentSettings(updated);
+    state = AsyncData(updated);
+  }
 }
 
 final paymentSettingsProvider =
@@ -221,10 +325,22 @@ final paymentSettingsProvider =
       PaymentSettingsNotifier.new,
     );
 
-// Device Settings Provider
+class DeviceSettingsNotifier extends AsyncNotifier<DeviceSettings> {
+  @override
+  Future<DeviceSettings> build() =>
+      ref.watch(settingsLocalDataSourceProvider).readDeviceSettings();
+
+  Future<void> save(DeviceSettings updated) async {
+    await ref
+        .watch(settingsLocalDataSourceProvider)
+        .saveDeviceSettings(updated);
+    state = AsyncData(updated);
+  }
+}
+
 final deviceSettingsProvider =
-    AsyncNotifierProvider<AsyncNotifier<DeviceSettings>, DeviceSettings>(
-      () => throw UnimplementedError(),
+    AsyncNotifierProvider<DeviceSettingsNotifier, DeviceSettings>(
+      DeviceSettingsNotifier.new,
     );
 
 // Theme Provider (for theme switching at app level)
@@ -232,9 +348,19 @@ final appThemeProvider = StateProvider<bool>((ref) {
   return ref.watch(userPreferencesProvider).valueOrNull?.isDarkMode ?? false;
 });
 
-// Language Provider (for i18n at app level)
-final appLanguageProvider = StateProvider<String>((ref) {
-  return ref.watch(userPreferencesProvider).valueOrNull?.language ?? 'en';
+// The saved preference is authoritative after loading. During first-run
+// onboarding, use its selected language until preferences have loaded.
+final appLanguageProvider = Provider<String>((ref) {
+  final preferences = ref.watch(userPreferencesProvider);
+  final savedLanguage = preferences.valueOrNull?.language;
+  if (savedLanguage == 'en' || savedLanguage == 'sw') return savedLanguage!;
+  if (preferences.isLoading) {
+    final onboardingLanguage = ref.watch(onboardingProvider).languageCode;
+    if (onboardingLanguage == 'en' || onboardingLanguage == 'sw') {
+      return onboardingLanguage;
+    }
+  }
+  return 'en';
 });
 
 // Helper to get display text for settings options
@@ -268,7 +394,7 @@ class SettingsHelper {
     return const {
           'vaccinations': 'Vaccination Reminders',
           'feeding': 'Feeding Reminders',
-          'breeding': 'Breeding Alerts',
+          'breeding': 'Insemination Alerts',
           'lowStock': 'Low Stock Alerts',
           'sales': 'Sales Notifications',
           'payments': 'Payment Notifications',
@@ -287,7 +413,6 @@ class SettingsHelper {
 
   static String getDeviceTypeName(String type) {
     return const {
-          'rfidScanner': 'RFID Scanner',
           'weighingScale': 'Weighing Scale',
           'gpsTracker': 'GPS Tracker',
           'camera': 'Camera',
@@ -297,7 +422,6 @@ class SettingsHelper {
 
   static IconData getDeviceTypeIcon(String type) {
     return const {
-          'rfidScanner': Icons.nfc,
           'weighingScale': Icons.scale,
           'gpsTracker': Icons.location_on,
           'camera': Icons.camera_alt,

@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../../../core/errors/error_handler.dart';
+import 'feed_schedule_local_data_source.dart';
 
 class FeedStock {
   const FeedStock({
@@ -8,6 +9,7 @@ class FeedStock {
     required this.name,
     required this.quantity,
     required this.unit,
+    this.unitCost,
     this.location,
   });
 
@@ -15,6 +17,7 @@ class FeedStock {
   final String name;
   final double quantity;
   final String unit;
+  final double? unitCost;
   final String? location;
 
   factory FeedStock.fromJson(Map<String, dynamic> json) => FeedStock(
@@ -22,6 +25,7 @@ class FeedStock {
     name: '${json['name'] ?? ''}',
     quantity: (json['quantity'] as num?)?.toDouble() ?? 0,
     unit: '${json['unit'] ?? 'bags'}',
+    unitCost: (json['unit_cost'] as num?)?.toDouble(),
     location: json['location'] as String?,
   );
 }
@@ -54,9 +58,16 @@ class FeedUsage {
 }
 
 class FeedSnapshot {
-  const FeedSnapshot({required this.stock, required this.usage});
+  const FeedSnapshot({
+    required this.stock,
+    required this.usage,
+    this.monthlyFeedCost = 0,
+    this.hasMonthlyFeedCost = false,
+  });
   final List<FeedStock> stock;
   final List<FeedUsage> usage;
+  final double monthlyFeedCost;
+  final bool hasMonthlyFeedCost;
   double get totalQuantity =>
       stock.fold(0, (total, item) => total + item.quantity);
 }
@@ -64,6 +75,34 @@ class FeedSnapshot {
 class FeedApi {
   FeedApi(this._dio);
   final Dio _dio;
+
+  Future<void> syncReminders({
+    required String farmId,
+    required List<FeedScheduleEntry> entries,
+    required bool enabled,
+    required String timezone,
+  }) async {
+    try {
+      await _dio.put<void>(
+        '/farms/$farmId/feed/reminders',
+        data: {
+          'enabled': enabled,
+          'timezone': timezone,
+          'entries': [
+            for (final entry in entries)
+              {
+                'id': entry.id,
+                'name': entry.name,
+                'minutes_after_midnight': entry.minutesAfterMidnight,
+                'reminders_enabled': entry.remindersEnabled,
+              },
+          ],
+        },
+      );
+    } on DioException catch (error) {
+      throw ErrorHandler.from(error);
+    }
+  }
 
   Future<FeedSnapshot> fetch(String farmId) async {
     try {
@@ -74,6 +113,8 @@ class FeedApi {
       return FeedSnapshot(
         stock: _list(body['stock']).map(FeedStock.fromJson).toList(),
         usage: _list(body['usage']).map(FeedUsage.fromJson).toList(),
+        monthlyFeedCost: (body['monthly_feed_cost'] as num?)?.toDouble() ?? 0,
+        hasMonthlyFeedCost: body['has_monthly_feed_cost'] == true,
       );
     } on DioException catch (error) {
       throw ErrorHandler.from(error);
@@ -85,6 +126,7 @@ class FeedApi {
     required String name,
     required double quantity,
     required String unit,
+    double? unitCost,
     String? location,
   }) async {
     try {
@@ -94,6 +136,7 @@ class FeedApi {
           'name': name,
           'quantity': quantity,
           'unit': unit,
+          if (unitCost != null) 'unit_cost': unitCost,
           if (location != null && location.trim().isNotEmpty)
             'location': location.trim(),
         },
